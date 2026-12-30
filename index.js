@@ -5,7 +5,7 @@
  * 用户池：config 只配数量 `count`。请求前检查池子，不足就生成随机
  * usr_xxxxxxxx 补齐；够则按数量轮流使用前 n 个。每个用户的信息（最近状态、
  * 429 时间、累计请求数等）记录在用户名后面并持久化到状态文件；请求前检查
- * 这些状态，最近报过 429 的用户在冷却期内跳过。
+ * 这些状态，今天（UTC 0 点起）报过 429 的用户当天直接跳过。
  *
  * 错误自动切换：响应 429、408、5xx 或网络异常时，先记日志，再换下一个用户
  * 重发，最多尝试 maxAttempts 次（默认 3，含首次）；其余 4xx（参数/鉴权错误）
@@ -39,8 +39,13 @@ export const Config = z.object({
 const DEFAULT_HOSTS = ['api.kado.so'];
 const DEFAULT_COUNT = 5;
 const DEFAULT_MAX_ATTEMPTS = 3;
-/** 最近报 429 的用户跳过冷却期（毫秒）。 */
+/** 最近报 429 的用户跳过冷却期（毫秒）；跨日重置前保留兜底冷却。 */
 const COOLDOWN_MS = 30_000;
+/** 当日 429 用户跳过的 UTC 日起点（毫秒）。 */
+const utcDayStart = (now) => {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+};
 /** 日志中错误体的最大长度。 */
 const ERROR_BODY_MAX = 500;
 
@@ -99,19 +104,20 @@ export async function apply(ctx, config = {}) {
   };
 
   let cursor = 0;
-  /** 轮流使用前 n 个；最近报 429 的在冷却期内跳过。 */
+  /** 轮流使用前 n 个；今天（UTC）报过 429 的跳过，最近报 429 的在冷却期内跳过。 */
   const pickUser = () => {
     ensurePool();
     const active = pool.slice(0, count);
     const now = Date.now();
+    const dayStart = utcDayStart(now);
     for (let i = 0; i < active.length; i += 1) {
       const idx = (cursor + i) % active.length;
       const u = active[idx];
-      if (u.lastStatus === 429 && now - u.last429At < COOLDOWN_MS) continue;
+      if (u.lastStatus === 429 && (u.last429At >= dayStart || now - u.last429At < COOLDOWN_MS)) continue;
       cursor = (idx + 1) % active.length;
       return u;
     }
-    const u = active[cursor % active.length]; // 全员冷却：仍用轮询位，避免死锁
+    const u = active[cursor % active.length]; // 全员跳过：仍用轮询位，避免死锁
     cursor = (cursor + 1) % active.length;
     return u;
   };
