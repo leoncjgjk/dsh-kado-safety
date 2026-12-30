@@ -59,6 +59,11 @@ OpenAI SDK client 并取当时的全局 fetch，因此所有发往匹配主机�
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径（相对路径基于进程工作目录） |
 
+以上字段均为 `volatile()`，可在 DSH 的 设置 → 插件 → Kado 安全标识注入 → 设置
+页编辑并保存（`client.js` 注册 `plugins.bundle.config` 表单，持久化到 profile
+patch），修改后热生效。修改 `logFile` 时插件会先将旧状态保存到旧路径，再切换
+日志并重新加载新目录的 `kado-users.json`。
+
 ## 状态文件（kado-users.json）
 
 ```json

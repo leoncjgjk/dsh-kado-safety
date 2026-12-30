@@ -27,15 +27,15 @@ import { randomBytes } from 'node:crypto';
 
 export const Config = z.object({
   /** 匹配的主机名（精确匹配或子域匹配）。默认 api.kado.so。 */
-  hosts: z.array(z.string()).default(['api.kado.so']),
+  hosts: z.array(z.string()).default(['api.kado.so']).volatile(),
   /** 虚拟用户数量。请求前检查，不足自动随机补齐，够则轮流使用前 n 个。 */
-  count: z.number().step(1).min(1).default(5),
+  count: z.number().step(1).min(1).default(5).volatile(),
   /** 单次请求最多尝试次数（含首次）。错误时换用户重发，用尽返回最后错误响应。 */
-  maxAttempts: z.number().step(1).min(1).default(3),
+  maxAttempts: z.number().step(1).min(1).default(3).volatile(),
   /** 注入的请求体字段名。默认 safety_identifier。 */
-  field: z.string().default('safety_identifier'),
+  field: z.string().default('safety_identifier').volatile(),
   /** 请求日志（JSONL）输出路径，相对路径基于进程工作目录；用户状态文件存于同目录 kado-users.json。 */
-  logFile: z.string().default('./kado-requests.log'),
+  logFile: z.string().default('./kado-requests.log').volatile(),
 });
 
 const DEFAULT_HOSTS = ['api.kado.so'];
@@ -95,39 +95,61 @@ const freshState = (name) => ({
 });
 
 export async function apply(ctx, config = {}) {
-  const hosts = (config.hosts?.length ? config.hosts : DEFAULT_HOSTS)
-    .map((h) => String(h).trim().toLowerCase());
-  const count = config.count ?? DEFAULT_COUNT;
-  const maxAttempts = config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-  const field = config.field || 'safety_identifier';
-  const logFile = config.logFile || './kado-requests.log';
-  const stateFile = join(dirname(logFile), 'kado-users.json');
+  /** 兼容 volatile 引用（.get()）与直接传入的普通配置值。 */
+  const read = (value, fallback) => {
+    const raw = typeof value?.get === 'function' ? value.get() : value;
+    return raw === undefined || raw === null ? fallback : raw;
+  };
+  const currentHosts = () => {
+    const raw = read(config.hosts, DEFAULT_HOSTS);
+    const list = (Array.isArray(raw) && raw.length ? raw : DEFAULT_HOSTS)
+      .map((h) => String(h).trim().toLowerCase())
+      .filter(Boolean);
+    return list.length ? list : DEFAULT_HOSTS;
+  };
+  const currentCount = () => {
+    const n = Number(read(config.count, DEFAULT_COUNT));
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : DEFAULT_COUNT;
+  };
+  const currentMaxAttempts = () => {
+    const n = Number(read(config.maxAttempts, DEFAULT_MAX_ATTEMPTS));
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : DEFAULT_MAX_ATTEMPTS;
+  };
+  const currentField = () => String(read(config.field, 'safety_identifier') || 'safety_identifier');
+  const currentLogFile = () => String(read(config.logFile, './kado-requests.log') || './kado-requests.log');
+  let logFile = currentLogFile();
+  let stateFile = join(dirname(logFile), 'kado-users.json');
 
   // 加载用户池与状态（信息记录在用户名后面，cursor 一起持久化）
   let pool = [];
   let cursor = 0;
-  try {
-    if (existsSync(stateFile)) {
-      const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
-      if (Array.isArray(parsed?.users)) {
-        pool = parsed.users
-          .filter((u) => u && typeof u.name === 'string')
-          .map((u) => {
-            const state = { ...freshState(u.name), ...u };
-            if (typeof state.lastStatus !== 'number') {
-              // 兼容旧状态：把 canceled/error 等非 HTTP 结果挪到 lastOutcome
-              state.lastOutcome = state.lastOutcome ?? state.lastStatus;
-              state.lastStatus = 0;
-            }
-            return state;
-          });
-      }
-      if (Number.isInteger(parsed?.cursor) && parsed.cursor >= 0) cursor = parsed.cursor;
-    }
-  } catch (error) {
-    ctx.logger.warn('kado-safety: state file unreadable, regenerating: %s', error);
+  const loadState = () => {
     pool = [];
-  }
+    cursor = 0;
+    try {
+      if (existsSync(stateFile)) {
+        const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
+        if (Array.isArray(parsed?.users)) {
+          pool = parsed.users
+            .filter((u) => u && typeof u.name === 'string')
+            .map((u) => {
+              const state = { ...freshState(u.name), ...u };
+              if (typeof state.lastStatus !== 'number') {
+                // 兼容旧状态：把 canceled/error 等非 HTTP 结果挪到 lastOutcome
+                state.lastOutcome = state.lastOutcome ?? state.lastStatus;
+                state.lastStatus = 0;
+              }
+              return state;
+            });
+        }
+        if (Number.isInteger(parsed?.cursor) && parsed.cursor >= 0) cursor = parsed.cursor;
+      }
+    } catch (error) {
+      ctx.logger.warn('kado-safety: state file unreadable, regenerating: %s', error);
+      pool = [];
+    }
+  };
+  loadState();
   const saveState = () => {
     try {
       mkdirSync(dirname(stateFile), { recursive: true });
@@ -137,9 +159,24 @@ export async function apply(ctx, config = {}) {
     }
   };
 
+  /** 设置页修改 logFile 后切换状态文件并重新加载。 */
+  const refreshStatePath = () => {
+    const next = currentLogFile();
+    if (next === logFile) return;
+    saveState();
+    logFile = next;
+    stateFile = join(dirname(logFile), 'kado-users.json');
+    loadState();
+    ctx.logger.info('kado-safety: logFile changed; switched log/state to %s', logFile);
+  };
+  ctx.on?.('loader/volatile-update', (paths) => {
+    if (Array.isArray(paths) && paths.some((p) => p[0] === 'logFile')) refreshStatePath();
+  });
+
   /** 请求前检查数量，不足就随机补齐。 */
   const ensurePool = () => {
     let added = false;
+    const count = currentCount();
     while (pool.length < count) {
       pool.push(freshState(randomUser()));
       added = true;
@@ -156,7 +193,7 @@ export async function apply(ctx, config = {}) {
   /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */
   const pickUser = () => {
     ensurePool();
-    const active = pool.slice(0, count);
+    const active = pool.slice(0, currentCount());
     const now = Date.now();
     for (let i = 0; i < active.length; i += 1) {
       const idx = (cursor + i) % active.length;
@@ -194,7 +231,7 @@ export async function apply(ctx, config = {}) {
     } catch {
       host = String(url).toLowerCase();
     }
-    return hosts.some((h) => host === h || host.endsWith(`.${h}`));
+    return currentHosts().some((h) => host === h || host.endsWith(`.${h}`));
   };
 
   /** 响应体被重新编码后，去掉不再匹配的长度与编码相关头。 */
@@ -229,8 +266,8 @@ export async function apply(ctx, config = {}) {
   const buildSummary = (attempts, { reason = null, resetAt = 0 } = {}) => {
     const parts = attempts.map((a) => `${a.user} → ${a.status}${a.code ? ` (${a.code})` : ''}`);
     let summary = `[kado-safety] 本次请求经插件转发，共尝试 ${attempts.length} 次：${parts.join('；')}`;
-    if (reason === 'all_skipped') summary += `。用户池 ${count} 个用户当日均已 429（配额耗尽）`;
-    else if (reason === 'max_attempts') summary += `。已达最大尝试次数（maxAttempts=${maxAttempts}）`;
+    if (reason === 'all_skipped') summary += `。用户池 ${currentCount()} 个用户当日均已 429（配额耗尽）`;
+    else if (reason === 'max_attempts') summary += `。已达最大尝试次数（maxAttempts=${currentMaxAttempts()}）`;
     else if (reason === 'non_retryable') summary += '。该状态码不可重试（仅 429/408/5xx 与网络异常会换用户重试）';
     else if (reason === 'aborted') summary += '。请求已被调用方取消，停止重试';
     if (resetAt) summary += `；相关 429 重置时间 ${new Date(resetAt).toISOString()}`;
@@ -317,6 +354,8 @@ export async function apply(ctx, config = {}) {
     const startedAt = Date.now();
     const time = new Date(startedAt).toISOString();
     const model = baseObj?.model;
+    const field = currentField();
+    const maxAttempts = currentMaxAttempts();
     const makeInit = (user) => (baseObj
       ? { ...baseInit, body: JSON.stringify({ ...baseObj, [field]: user.name }) }
       : baseInit);
@@ -512,7 +551,7 @@ export async function apply(ctx, config = {}) {
   globalThis.fetch = wrapped;
   ensurePool();
   ctx.logger.info('kado-safety: active; hosts=%s count=%d maxAttempts=%d field=%s log=%s state=%s',
-    hosts.join(','), count, maxAttempts, field, logFile, stateFile);
+    currentHosts().join(','), currentCount(), currentMaxAttempts(), currentField(), logFile, stateFile);
 
   ctx.effect(() => () => {
     if (globalThis.fetch === wrapped) globalThis.fetch = original;

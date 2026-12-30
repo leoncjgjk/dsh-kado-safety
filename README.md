@@ -29,7 +29,7 @@
 }
 ```
 
-插件目录自带的 `cordis.patch.yml` 会以默认配置插入 `kado-safety` 行；需要自定义时在 profile 的 `cordis.patch.yml` 里按 `id: kado-safety` 覆盖。
+插件目录自带的 `cordis.patch.yml` 会以默认配置插入 `kado-safety` 行；需要自定义时可在 DSH 的 **设置 → 插件 → Kado 安全标识注入 → 设置** 页直接修改并保存（字段均为 volatile，立即生效），或在 profile 的 `cordis.patch.yml` 里按 `id: kado-safety` 覆盖。
 
 ## 配置
 
@@ -40,6 +40,8 @@
 | `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次） |
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径，相对路径基于进程工作目录 |
+
+以上 5 项均标记为 `volatile()`，可在插件设置页热更新：`hosts` 逗号分隔；`count` / `maxAttempts` 需为 ≥1 的整数；修改 `logFile` 会自动切换日志文件并重新加载同目录的 `kado-users.json`。
 
 示例：
 
