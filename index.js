@@ -4,12 +4,14 @@
  *
  * 用户池：config 只配数量 `count`。请求前检查池子，不足就生成随机
  * usr_xxxxxxxx 补齐；够则按数量轮流使用前 n 个。每个用户的信息（最近状态、
- * 429 时间、累计请求数等）记录在用户名后面并持久化到状态文件；请求前检查
- * 这些状态，今天（UTC 0 点起）报过 429 的用户当天直接跳过。
+ * 429 时间与重置时间、累计请求数等）记录在用户名后面并持久化到状态文件；
+ * 请求前检查这些状态，429 且未到重置时间（解析 429 响应里的 Resets at 或
+ * Retry-After，解析不到则回退到下一个 UTC 0 点）的用户跳过。
  *
  * 错误自动切换：响应 429、408、5xx 或网络异常时，先记日志，再换下一个用户
  * 重发，最多尝试 maxAttempts 次（默认 3，含首次）；其余 4xx（参数/鉴权错误）
- * 不重试，直接返回。
+ * 不重试，直接返回。全员都被跳过时本次 429 后提前结束重试；最终错误响应会
+ * 在官方错误原文前附加插件运行说明。
  *
  * 机制：包一层 globalThis.fetch。OpenAI SDK（pi-ai 适配器）在每次请求时构造
  * client 并取当时的全局 fetch，因此插件加载后所有发往匹配主机的请求都会经过
@@ -41,20 +43,52 @@ const DEFAULT_COUNT = 5;
 const DEFAULT_MAX_ATTEMPTS = 3;
 /** 最近报 429 的用户跳过冷却期（毫秒）；跨日重置前保留兜底冷却。 */
 const COOLDOWN_MS = 30_000;
+const DAY_MS = 86_400_000;
 /** 当日 429 用户跳过的 UTC 日起点（毫秒）。 */
 const utcDayStart = (now) => {
   const d = new Date(now);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 };
+const nextUtcMidnight = (now) => utcDayStart(now) + DAY_MS;
 /** 日志中错误体的最大长度。 */
 const ERROR_BODY_MAX = 500;
+
+/** 解析上游错误体里的 error.code 与 message。 */
+const parseErrorInfo = (text) => {
+  try {
+    const obj = JSON.parse(text);
+    const err = obj?.error && typeof obj.error === 'object' ? obj.error : obj;
+    const code = err?.code !== undefined && err?.code !== null ? String(err.code) : undefined;
+    const message = typeof err?.message === 'string' ? err.message : '';
+    return { code, message };
+  } catch {
+    return { code: undefined, message: text };
+  }
+};
+
+/** 从 429 响应体/头解析重置时间；解析不到返回 0（调用方回退到下一个 UTC 0 点）。 */
+const parseResetAt = (text, message, headers) => {
+  const match = /Resets at\s+(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i.exec(message || text);
+  if (match) {
+    const at = Date.parse(match[1]);
+    if (Number.isFinite(at)) return at;
+  }
+  const retryAfter = headers?.get?.('retry-after');
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) return Date.now() + seconds * 1000;
+  }
+  return 0;
+};
 
 const randomUser = () => `usr_${randomBytes(4).toString('hex')}`;
 
 const freshState = (name) => ({
   name,
   lastStatus: 0,
+  lastOutcome: null,
   last429At: 0,
+  last429ResetAt: 0,
   consecutive429: 0,
   requests: 0,
   lastUsedAt: null,
@@ -77,7 +111,15 @@ export async function apply(ctx, config = {}) {
       if (Array.isArray(parsed?.users)) {
         pool = parsed.users
           .filter((u) => u && typeof u.name === 'string')
-          .map((u) => ({ ...freshState(u.name), ...u }));
+          .map((u) => {
+            const state = { ...freshState(u.name), ...u };
+            if (typeof state.lastStatus !== 'number') {
+              // 兼容旧状态：把 canceled/error 等非 HTTP 结果挪到 lastOutcome
+              state.lastOutcome = state.lastOutcome ?? state.lastStatus;
+              state.lastStatus = 0;
+            }
+            return state;
+          });
       }
     }
   } catch (error) {
@@ -104,31 +146,39 @@ export async function apply(ctx, config = {}) {
   };
 
   let cursor = 0;
-  /** 轮流使用前 n 个；今天（UTC）报过 429 的跳过，最近报 429 的在冷却期内跳过。 */
+  /** 429 且未到重置时间的用户跳过。 */
+  const isSkipped = (u, now) => {
+    if (u.lastStatus !== 429) return false;
+    const resetAt = u.last429ResetAt || (u.last429At ? utcDayStart(u.last429At) + DAY_MS : 0);
+    return resetAt > now || now - u.last429At < COOLDOWN_MS;
+  };
+  /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */
   const pickUser = () => {
     ensurePool();
     const active = pool.slice(0, count);
     const now = Date.now();
-    const dayStart = utcDayStart(now);
     for (let i = 0; i < active.length; i += 1) {
       const idx = (cursor + i) % active.length;
       const u = active[idx];
-      if (u.lastStatus === 429 && (u.last429At >= dayStart || now - u.last429At < COOLDOWN_MS)) continue;
+      if (isSkipped(u, now)) continue;
       cursor = (idx + 1) % active.length;
-      return u;
+      return { user: u, exhausted: false };
     }
-    const u = active[cursor % active.length]; // 全员跳过：仍用轮询位，避免死锁
+    const u = active[cursor % active.length];
     cursor = (cursor + 1) % active.length;
-    return u;
+    return { user: u, exhausted: true };
   };
 
-  /** 把结果记到用户名后面并持久化。 */
-  const markUser = (user, status) => {
-    user.lastStatus = status;
-    user.lastUsedAt = new Date().toISOString();
+  /** 把结果记到用户名后面并持久化；lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。 */
+  const markUser = (user, status, { outcome = null, resetAt = 0 } = {}) => {
+    const now = Date.now();
+    if (typeof status === 'number') user.lastStatus = status;
+    user.lastOutcome = outcome;
+    user.lastUsedAt = new Date(now).toISOString();
     user.requests += 1;
     if (status === 429) {
-      user.last429At = Date.now();
+      user.last429At = now;
+      user.last429ResetAt = resetAt > now ? resetAt : nextUtcMidnight(now);
       user.consecutive429 += 1;
     } else {
       user.consecutive429 = 0;
@@ -174,6 +224,29 @@ export async function apply(ctx, config = {}) {
     return { inputTokens, outputTokens, totalTokens };
   };
 
+  /** 在最终错误体原文前附加插件运行说明（保持 JSON 错误结构）。 */
+  const annotateError = (text, attempts, { allSkipped = false, resetAt = 0 } = {}) => {
+    const parts = attempts.map((a) => `${a.user} → ${a.status}${a.code ? ` (${a.code})` : ''}`);
+    let summary = `[kado-safety] 本次请求经插件转发，共尝试 ${attempts.length} 次：${parts.join('；')}`;
+    if (allSkipped) summary += `。用户池 ${count} 个用户当日均已 429（配额耗尽）`;
+    if (resetAt) summary += `，重置时间 ${new Date(resetAt).toISOString()}`;
+    if (allSkipped) summary += '，已提前结束重试';
+    summary += '。上游原文：';
+    try {
+      const obj = JSON.parse(text);
+      const target = obj?.error && typeof obj.error === 'object' ? obj.error : null;
+      if (target && typeof target.message === 'string') {
+        target.message = `${summary}${target.message}`;
+        return JSON.stringify(obj);
+      }
+      if (obj && typeof obj === 'object' && typeof obj.message === 'string') {
+        obj.message = `${summary}${obj.message}`;
+        return JSON.stringify(obj);
+      }
+    } catch { /* 非 JSON 原文直接加前缀 */ }
+    return `${summary}${text}`;
+  };
+
   const original = globalThis.fetch;
   if (typeof original !== 'function') {
     ctx.logger.warn('kado-safety: global fetch is unavailable; plugin inactive');
@@ -212,7 +285,8 @@ export async function apply(ctx, config = {}) {
       ? { ...baseInit, body: JSON.stringify({ ...baseObj, [field]: user.name }) }
       : baseInit);
 
-    let user = pickUser();
+    const attempts = [];
+    let user = pickUser().user;
     let callInit = makeInit(user);
     let attemptNo = 0;
 
@@ -223,10 +297,11 @@ export async function apply(ctx, config = {}) {
         resp = await original(input, callInit);
       } catch (error) {
         // 网络异常：记日志后换用户重试
-        markUser(user, 'error');
+        markUser(user, null, { outcome: 'error' });
+        attempts.push({ user: user.name, status: 'error' });
         record({ time, model, user: user.name, attempt: attemptNo, status: 'error', durationMs: Date.now() - startedAt, error: String(error?.message ?? error) });
         if (attemptNo >= maxAttempts) throw error;
-        user = pickUser();
+        user = pickUser().user;
         callInit = makeInit(user);
         continue;
       }
@@ -234,21 +309,41 @@ export async function apply(ctx, config = {}) {
       if (resp.status >= 400) {
         // 错误状态：记日志；仅 429/408/5xx 换用户重试，其余 4xx 直接返回
         const text = await resp.text().catch(() => '');
-        markUser(user, resp.status);
-        record({ time, model, user: user.name, attempt: attemptNo, status: resp.status, durationMs: Date.now() - startedAt, error: text.slice(0, ERROR_BODY_MAX) });
+        const info = parseErrorInfo(text);
+        const resetAt = resp.status === 429 ? parseResetAt(text, info.message, resp.headers) : 0;
+        markUser(user, resp.status, { resetAt });
+        attempts.push({ user: user.name, status: resp.status, code: info.code, resetAt });
+        record({
+          time,
+          model,
+          user: user.name,
+          attempt: attemptNo,
+          status: resp.status,
+          durationMs: Date.now() - startedAt,
+          ...(info.code ? { errorCode: info.code } : {}),
+          error: text.slice(0, ERROR_BODY_MAX),
+        });
         const retryable = resp.status === 429 || resp.status === 408 || resp.status >= 500;
-        if (!retryable || attemptNo >= maxAttempts) {
-          return new Response(text, { status: resp.status, statusText: resp.statusText, headers: sanitizeHeaders(resp.headers) });
+        let allSkipped = false;
+        if (retryable && attemptNo < maxAttempts) {
+          const next = pickUser();
+          if (!(next.exhausted && resp.status === 429)) {
+            user = next.user;
+            callInit = makeInit(user);
+            continue;
+          }
+          allSkipped = true;
         }
-        user = pickUser();
-        callInit = makeInit(user);
-        continue;
+        const reset = Math.max(0, ...attempts.map((a) => a.resetAt || 0));
+        const body = annotateError(text, attempts, { allSkipped, resetAt: reset });
+        return new Response(body, { status: resp.status, statusText: resp.statusText, headers: sanitizeHeaders(resp.headers) });
       }
 
       // 成功：观测响应并记日志
       const finish = (extra) => {
         const status = extra.status ?? resp.status;
-        markUser(user, status);
+        const outcome = typeof extra.status === 'string' ? extra.status : null;
+        markUser(user, resp.status, { outcome });
         record({
           time,
           model,

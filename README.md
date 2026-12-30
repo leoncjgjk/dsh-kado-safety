@@ -5,8 +5,9 @@
 ## 功能
 
 - 轮询注入：按 `count` 维护虚拟用户池，自动补齐并轮流使用前 n 个 `usr_xxxxxxxx`
-- 当日避让：当天（UTC 0 点起）报过 429 的用户当天跳过，UTC 0 点后自动恢复；全员跳过时仍按轮询位使用，避免死锁
+- 429 避让：解析 429 响应里的 `Resets at` 或 `Retry-After` 得到重置时间，未到重置时间的用户跳过；全员跳过时只尝试一次即提前结束
 - 错误自动切换：仅 429、408、5xx 与网络异常会换下一个用户重发，最多尝试 `maxAttempts` 次（含首次）；其余 4xx 直接记日志并返回
+- 错误说明：最终失败响应在官方错误原文前附加 `[kado-safety] ...` 运行说明（尝试次数、各用户结果、是否全员 429、重置时间）
 - 用量日志：每次尝试记录时间、模型、用户、状态、耗时与 token 用量（JSONL）
 - 状态持久化：用户池与状态保存在日志同目录的 `kado-users.json`
 
@@ -59,15 +60,16 @@
 {"time":"2026-01-01T12:00:00.000Z","model":"kado","user":"usr_9f81c2a0","attempt":1,"status":200,"durationMs":1234,"inputTokens":335,"outputTokens":3,"totalTokens":338}
 ```
 
-字段：`time`（请求发起时间，ISO）、`model`、`user`（本轮注入的用户）、`attempt`、`status`（HTTP 状态或 `"error"` / `"canceled"`）、`durationMs`、错误时 `error`（错误体摘要，≤500 字符）、成功时 token 三项（上游未返回时缺省）。
+字段：`time`（请求发起时间，ISO）、`model`、`user`（本轮注入的用户）、`attempt`、`status`（HTTP 状态或 `"error"` / `"canceled"`）、`durationMs`、错误时 `error`（错误体摘要，≤500 字符）与可选 `errorCode`、成功时 token 三项（上游未返回时缺省）。
 
 ## 状态文件（`kado-users.json`，与日志同目录）
 
 ```json
 {
   "users": [
-    { "name": "usr_9f81c2a0", "lastStatus": 200, "last429At": 0,
-      "consecutive429": 0, "requests": 5, "lastUsedAt": "2026-01-01T12:00:00.000Z" }
+    { "name": "usr_9f81c2a0", "lastStatus": 200, "lastOutcome": null,
+      "last429At": 0, "last429ResetAt": 0, "consecutive429": 0, "requests": 5,
+      "lastUsedAt": "2026-01-01T12:00:00.000Z" }
   ]
 }
 ```
