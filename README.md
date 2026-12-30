@@ -34,7 +34,7 @@
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `hosts` | string[] | `["api.kado.so"]` | 匹配的主机名（精确匹配或子域匹配） |
-| `count` | number | `4` | 虚拟用户数量；不足自动随机补齐，多出的保留但不参与轮询 |
+| `count` | number | `5` | 虚拟用户数量；不足自动随机补齐，多出的保留但不参与轮询 |
 | `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次） |
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径，相对路径基于进程工作目录 |
@@ -47,7 +47,7 @@
   config:
     hosts:
       - api.kado.so
-    count: 4
+    count: 5
     maxAttempts: 3
     field: safety_identifier
     logFile: ./kado-requests.log

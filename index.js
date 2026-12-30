@@ -27,7 +27,7 @@ export const Config = z.object({
   /** 匹配的主机名（精确匹配或子域匹配）。默认 api.kado.so。 */
   hosts: z.array(z.string()).default(['api.kado.so']),
   /** 虚拟用户数量。请求前检查，不足自动随机补齐，够则轮流使用前 n 个。 */
-  count: z.number().step(1).min(1).default(4),
+  count: z.number().step(1).min(1).default(5),
   /** 单次请求最多尝试次数（含首次）。错误时换用户重发，用尽返回最后错误响应。 */
   maxAttempts: z.number().step(1).min(1).default(3),
   /** 注入的请求体字段名。默认 safety_identifier。 */
@@ -37,7 +37,7 @@ export const Config = z.object({
 });
 
 const DEFAULT_HOSTS = ['api.kado.so'];
-const DEFAULT_COUNT = 4;
+const DEFAULT_COUNT = 5;
 const DEFAULT_MAX_ATTEMPTS = 3;
 /** 最近报 429 的用户跳过冷却期（毫秒）。 */
 const COOLDOWN_MS = 30_000;

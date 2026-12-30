@@ -35,7 +35,7 @@ OpenAI SDK client 并取当时的全局 fetch，因此所有发往匹配主机�
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `hosts` | string[] | `["api.kado.so"]` | 匹配的主机名（精确匹配或子域匹配） |
-| `count` | number | `4` | 虚拟用户数量；不足自动随机补齐 |
+| `count` | number | `5` | 虚拟用户数量；不足自动随机补齐 |
 | `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次），错误时换用户重发，用尽返回最后错误响应 |
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径（相对路径基于进程工作目录） |
