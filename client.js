@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const SETTINGS_NS = 'kado-safety';
     const BUNDLE_NAME = '@local/kado-safety';
     const STATE_URL = '/kado-safety/users';
-    const REFRESH_MS = 5000;
+    const REFRESH_SECONDS = 5;
 
     const DICT = {
       zh: {
@@ -38,9 +38,12 @@ window.__ModuleLoader__.load({
         saving: '保存中…',
         saveFailed: '本部署没有接受这些值，已保留供你修改。',
         statusTitle: '当前本地记录的用户状态',
-        statusSubtitle: '来自状态文件 kado-users.json，每 5 秒自动刷新。',
-        statusRefresh: '刷新',
+        statusSubtitle: '来自状态文件 kado-users.json。',
+        statusRefresh: '手动刷新',
         statusRefreshing: '刷新中…',
+        statusAutoRefresh: '自动刷新',
+        statusCountdown: '{seconds} 秒后自动刷新',
+        statusPaused: '自动刷新已暂停',
         statusLoading: '正在读取本地用户状态…',
         statusError: '读取用户状态失败：',
         statusEmpty: '还没有记录到任何虚拟用户。',
@@ -87,9 +90,12 @@ window.__ModuleLoader__.load({
         saving: 'Saving…',
         saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
         statusTitle: 'Current locally recorded user status',
-        statusSubtitle: 'From kado-users.json; refreshes automatically every 5 seconds.',
-        statusRefresh: 'Refresh',
+        statusSubtitle: 'From kado-users.json.',
+        statusRefresh: 'Refresh now',
         statusRefreshing: 'Refreshing…',
+        statusAutoRefresh: 'Auto refresh',
+        statusCountdown: 'Auto refresh in {seconds}s',
+        statusPaused: 'Auto refresh paused',
         statusLoading: 'Loading local user status…',
         statusError: 'Failed to load user status: ',
         statusEmpty: 'No virtual users recorded yet.',
@@ -147,6 +153,10 @@ window.__ModuleLoader__.load({
       return date.toLocaleString();
     }
 
+    function formatText(t, key, params) {
+      return t(key).replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+    }
+
     function describeUser(user, t) {
       if (user.skipped) return { text: t('stateSkipped'), tone: 'warn' };
       const outcomeMap = {
@@ -175,6 +185,8 @@ window.__ModuleLoader__.load({
 
     function UserStatusSection({ t }) {
       const [status, setStatus] = React.useState({ loading: true, data: null, error: null });
+      const [autoRefresh, setAutoRefresh] = React.useState(true);
+      const [countdown, setCountdown] = React.useState(REFRESH_SECONDS);
       const seq = React.useRef(0);
       const load = React.useCallback(async () => {
         const id = ++seq.current;
@@ -192,12 +204,32 @@ window.__ModuleLoader__.load({
       }, []);
       React.useEffect(() => {
         load();
-        const timer = setInterval(load, REFRESH_MS);
-        return () => {
-          seq.current += 1;
-          clearInterval(timer);
-        };
+        return () => { seq.current += 1; };
       }, [load]);
+      React.useEffect(() => {
+        if (!autoRefresh) return undefined;
+        const timer = setInterval(() => setCountdown(prev => Math.max(0, prev - 1)), 1000);
+        return () => clearInterval(timer);
+      }, [autoRefresh]);
+      React.useEffect(() => {
+        if (!autoRefresh || countdown > 0) return;
+        load();
+        setCountdown(REFRESH_SECONDS);
+      }, [autoRefresh, countdown, load]);
+
+      const toggleAutoRefresh = () => {
+        if (autoRefresh) {
+          setAutoRefresh(false);
+        } else {
+          setCountdown(REFRESH_SECONDS);
+          setAutoRefresh(true);
+          load();
+        }
+      };
+      const manualRefresh = () => {
+        if (autoRefresh) setCountdown(REFRESH_SECONDS);
+        load();
+      };
 
       const { data, loading, error } = status;
       const labelStyle = { color: 'var(--dsw-alias-label-secondary, #aaa)', fontSize: 12 };
@@ -229,22 +261,43 @@ window.__ModuleLoader__.load({
             h('div', { style: { color: 'var(--dsw-alias-label-primary, #eee)', fontSize: 14, fontWeight: 600 } }, t('statusTitle')),
             h('div', { style: { ...labelStyle, marginTop: 2 } }, t('statusSubtitle')),
           ),
-          h('button', {
-            type: 'button',
-            onClick: load,
-            disabled: loading,
-            style: {
-              padding: '4px 10px',
-              borderRadius: 6,
-              border: '1px solid var(--dsw-alias-border-l3, #555)',
-              background: 'transparent',
-              color: 'var(--dsw-alias-label-primary, #eee)',
-              fontSize: 12,
-              cursor: loading ? 'default' : 'pointer',
-              opacity: loading ? 0.6 : 1,
-              flexShrink: 0,
-            },
-          }, loading ? t('statusRefreshing') : t('statusRefresh')),
+          h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexShrink: 0 } },
+            h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 } },
+              h('button', {
+                type: 'button',
+                'aria-pressed': autoRefresh,
+                onClick: toggleAutoRefresh,
+                style: {
+                  padding: '4px 10px',
+                  borderRadius: 6,
+                  border: `1px solid ${autoRefresh ? 'var(--dsw-alias-brand-primary, #247bbf)' : 'var(--dsw-alias-border-l3, #555)'}`,
+                  background: autoRefresh ? 'color-mix(in srgb, var(--dsw-alias-brand-primary, #247bbf) 14%, transparent)' : 'transparent',
+                  color: 'var(--dsw-alias-label-primary, #eee)',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                },
+              }, t('statusAutoRefresh')),
+              h('div', { style: { color: 'var(--dsw-alias-label-tertiary, #888)', fontSize: 11, lineHeight: 1.3, textAlign: 'right' } },
+                autoRefresh ? formatText(t, 'statusCountdown', { seconds: countdown }) : t('statusPaused')),
+            ),
+            h('button', {
+              type: 'button',
+              onClick: manualRefresh,
+              disabled: loading,
+              style: {
+                padding: '4px 10px',
+                borderRadius: 6,
+                border: '1px solid var(--dsw-alias-border-l3, #555)',
+                background: 'transparent',
+                color: 'var(--dsw-alias-label-primary, #eee)',
+                fontSize: 12,
+                cursor: loading ? 'default' : 'pointer',
+                opacity: loading ? 0.6 : 1,
+                flexShrink: 0,
+              },
+            }, loading ? t('statusRefreshing') : t('statusRefresh')),
+          ),
         ),
         error ? h('div', { style: { color: toneColor('danger'), fontSize: 12, margin: '6px 0' } }, `${t('statusError')}${error}`) : null,
         !data && loading ? h('div', { style: { ...labelStyle, padding: '12px 0' } }, t('statusLoading')) : null,
@@ -262,8 +315,11 @@ window.__ModuleLoader__.load({
               h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
                 h('thead', null,
                   h('tr', null,
-                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt'].map(key =>
-                      h('th', { key, style: headerStyle }, t(key))),
+                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt'].map((key, index) =>
+                      h('th', {
+                        key,
+                        style: index === 0 ? { ...headerStyle, borderLeft: '3px solid transparent' } : headerStyle,
+                      }, t(key))),
                   ),
                 ),
                 h('tbody', null,
@@ -271,8 +327,17 @@ window.__ModuleLoader__.load({
                     const statusInfo = describeUser(user, t);
                     const isCursor = index === data.cursor;
                     const rowCellStyle = isCursor ? { ...cellStyle, fontWeight: 700 } : cellStyle;
-                    return h('tr', { key: user.name, style: { opacity: user.active ? 1 : 0.55 } },
-                      h('td', { style: { ...rowCellStyle, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } },
+                    const rowBackground = isCursor
+                      ? 'color-mix(in srgb, var(--dsw-alias-brand-primary, #247bbf) 18%, transparent)'
+                      : undefined;
+                    return h('tr', { key: user.name, style: { opacity: user.active ? 1 : 0.55, background: rowBackground } },
+                      h('td', {
+                        style: {
+                          ...rowCellStyle,
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          borderLeft: isCursor ? '3px solid var(--dsw-alias-brand-primary, #247bbf)' : '3px solid transparent',
+                        },
+                      },
                         user.name,
                         user.active ? null : ` (${t('stateInactive')})`,
                       ),
