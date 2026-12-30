@@ -1,6 +1,6 @@
 - insert:
     - id: kado-safety
-      name: '@local/kado-safety'
+      name: 'dsh-kado-safety'
       config:
         hosts:
           - api.kado.so

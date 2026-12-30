@@ -14,16 +14,24 @@
 
 ## 安装
 
-在 DSH profile 的 `package.json` 中添加 link 依赖和 bundle：
+从 npm 安装：
+
+```sh
+dsh plugin --profile web add dsh-kado-safety
+```
+
+也可以在 DSH 的插件页「发现」中搜索 `dsh-kado-safety` 后一键安装。
+
+本地开发时可以在 DSH profile 的 `package.json` 中添加 link 依赖和 bundle：
 
 ```json
 {
   "dependencies": {
-    "@local/kado-safety": "link:<本机插件目录>"
+    "dsh-kado-safety": "link:<本机插件目录>"
   },
   "dsh": {
     "profile": {
-      "bundles": ["@local/kado-safety"]
+      "bundles": ["dsh-kado-safety"]
     }
   }
 }
@@ -47,7 +55,7 @@
 
 ```yaml
 - id: kado-safety
-  name: "@local/kado-safety"
+  name: "dsh-kado-safety"
   config:
     hosts:
       - api.kado.so
@@ -81,3 +89,7 @@
 ## 工作机制
 
 插件加载时包一层 `globalThis.fetch`，所有发往匹配主机的请求都会经过插件：注入用户 → 转发 → 观测响应（SSE 逐行解析 `data:` 提取 usage/model；非流式克隆读取）→ 更新用户状态并写日志。插件禁用/卸载时恢复原 fetch。更多细节见 [docs/DETAIL.md](docs/DETAIL.md)。
+
+## License
+
+[MIT](LICENSE)

@@ -1,8 +1,24 @@
 {
-  "name": "@local/kado-safety",
+  "name": "dsh-kado-safety",
   "version": "1.0.0",
-  "private": true,
   "description": "Injects a rotating safety_identifier into requests aimed at the kado endpoint, retries with the next user on 429/408/5xx or network errors, and logs per-attempt time and token usage.",
+  "license": "MIT",
+  "author": "leonjk (https://github.com/leoncjgjk)",
+  "homepage": "https://github.com/leoncjgjk/dsh-kado-safety#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leoncjgjk/dsh-kado-safety.git"
+  },
+  "bugs": {
+    "url": "https://github.com/leoncjgjk/dsh-kado-safety/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "kado",
+    "safety-identifier"
+  ],
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -17,7 +33,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "LICENSE"
   ],
   "engines": {
     "dsh": "^0.4.0-rc.1"
