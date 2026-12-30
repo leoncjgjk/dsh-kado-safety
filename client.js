@@ -154,11 +154,15 @@ window.__ModuleLoader__.load({
         canceled: t('outcomeCanceled'),
         aborted: t('outcomeAborted'),
       };
+      const status = typeof user.lastStatus === 'number' ? user.lastStatus : 0;
       const parts = [];
-      if (typeof user.lastStatus === 'number' && user.lastStatus > 0) parts.push(String(user.lastStatus));
+      if (status > 0) parts.push(String(status));
       if (user.lastOutcome && outcomeMap[user.lastOutcome]) parts.push(outcomeMap[user.lastOutcome]);
       if (parts.length === 0) return { text: t('stateUnused'), tone: 'muted' };
-      const tone = (typeof user.lastStatus === 'number' && user.lastStatus >= 400) || user.lastOutcome ? 'danger' : 'ok';
+      let tone = 'muted';
+      if (status >= 400 || (status === 0 && user.lastOutcome === 'error')) tone = 'danger';
+      else if (status >= 200 && status < 300) tone = 'ok';
+      else if (status === 0 && user.lastOutcome) tone = 'warn';
       return { text: parts.join(' · '), tone };
     }
 
@@ -254,7 +258,7 @@ window.__ModuleLoader__.load({
           ),
           data.users.length === 0
             ? h('div', { style: { ...labelStyle, padding: '12px 0' } }, t('statusEmpty'))
-            : h('div', { style: { overflowX: 'auto' } },
+            : h('div', { style: { overflow: 'auto', maxHeight: 'min(60vh, 480px)' } },
               h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
                 h('thead', null,
                   h('tr', null,
@@ -263,18 +267,20 @@ window.__ModuleLoader__.load({
                   ),
                 ),
                 h('tbody', null,
-                  data.users.map((user) => {
+                  data.users.map((user, index) => {
                     const statusInfo = describeUser(user, t);
+                    const isCursor = index === data.cursor;
+                    const rowCellStyle = isCursor ? { ...cellStyle, fontWeight: 700 } : cellStyle;
                     return h('tr', { key: user.name, style: { opacity: user.active ? 1 : 0.55 } },
-                      h('td', { style: { ...cellStyle, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } },
+                      h('td', { style: { ...rowCellStyle, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } },
                         user.name,
                         user.active ? null : ` (${t('stateInactive')})`,
                       ),
-                      h('td', { style: { ...cellStyle, color: toneColor(statusInfo.tone), fontWeight: 500 } }, statusInfo.text),
-                      h('td', { style: { ...cellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.requests ?? 0)),
-                      h('td', { style: { ...cellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.consecutive429 ?? 0)),
-                      h('td', { style: cellStyle, title: user.lastUsedAt || '' }, formatTime(user.lastUsedAt)),
-                      h('td', { style: cellStyle, title: user.last429ResetAt ? new Date(user.last429ResetAt).toISOString() : '' },
+                      h('td', { style: { ...rowCellStyle, color: toneColor(statusInfo.tone), fontWeight: isCursor ? 700 : 500 } }, statusInfo.text),
+                      h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.requests ?? 0)),
+                      h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.consecutive429 ?? 0)),
+                      h('td', { style: { ...rowCellStyle, title: user.lastUsedAt || '' } }, formatTime(user.lastUsedAt)),
+                      h('td', { style: { ...rowCellStyle, title: user.last429ResetAt ? new Date(user.last429ResetAt).toISOString() : '' } },
                         user.last429ResetAt ? formatTime(user.last429ResetAt) : '—'),
                     );
                   }),
