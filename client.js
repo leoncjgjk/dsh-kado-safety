@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         summary: '虚拟用户池、重试次数、匹配主机与日志路径设置',
+        sectionBasic: '基础设置',
+        sectionAdvanced: '高级设置',
         hostsLabel: '匹配主机名',
         hostsHint: '请求发往这些主机（精确或子域匹配）时注入安全标识；多个用逗号分隔。',
         hostsInvalid: '请输入有效主机名，多个用逗号分隔。',
@@ -68,6 +70,8 @@ window.__ModuleLoader__.load({
       },
       en: {
         summary: 'User pool, retry attempts, matched hosts, and log path settings',
+        sectionBasic: 'Basic settings',
+        sectionAdvanced: 'Advanced settings',
         hostsLabel: 'Matched hosts',
         hostsHint: 'Inject the safety identifier for requests to these hosts (exact or subdomain match); separate with commas.',
         hostsInvalid: 'Enter valid host names separated by commas.',
@@ -359,6 +363,8 @@ window.__ModuleLoader__.load({
     function KadoSafetySettings(props) {
       const { t } = props;
       const state = props.useKadoSafetyForm(snapshot => snapshot);
+      const [basicOpen, setBasicOpen] = React.useState(true);
+      const [advancedOpen, setAdvancedOpen] = React.useState(false);
       if (props.view === 'summary') return t('summary');
       const labels = {
         unavailable: t('unavailable'),
@@ -367,29 +373,80 @@ window.__ModuleLoader__.load({
         save: t('save'),
         saving: t('saving'),
       };
-      const fields = [
-        { name: 'hosts', label: 'hostsLabel', hint: 'hostsHint', invalid: 'hostsInvalid' },
-        { name: 'count', label: 'countLabel', hint: 'countHint', invalid: 'countInvalid', numeric: true },
-        { name: 'maxAttempts', label: 'maxAttemptsLabel', hint: 'maxAttemptsHint', invalid: 'maxAttemptsInvalid', numeric: true },
-        { name: 'field', label: 'fieldLabel', hint: 'fieldHint', invalid: 'invalidValue' },
-        { name: 'logFile', label: 'logFileLabel', hint: 'logFileHint', invalid: 'invalidValue' },
-      ];
+      const defs = {
+        hosts: { name: 'hosts', label: 'hostsLabel', hint: 'hostsHint', invalid: 'hostsInvalid' },
+        count: { name: 'count', label: 'countLabel', hint: 'countHint', invalid: 'countInvalid', numeric: true },
+        maxAttempts: { name: 'maxAttempts', label: 'maxAttemptsLabel', hint: 'maxAttemptsHint', invalid: 'maxAttemptsInvalid', numeric: true },
+        field: { name: 'field', label: 'fieldLabel', hint: 'fieldHint', invalid: 'invalidValue' },
+        logFile: { name: 'logFile', label: 'logFileLabel', hint: 'logFileHint', invalid: 'invalidValue' },
+      };
       const disabled = !state.writable || state.saving;
+      const renderField = def => h(SettingsValueField, {
+        key: def.name,
+        id: `plugin-config-kado-safety-${def.name}`,
+        label: t(def.label),
+        hint: t(def.hint),
+        overriddenLabel: t('overridden'),
+        resetLabel: t('reset'),
+        invalidLabel: t(def.invalid),
+        numeric: def.numeric === true,
+        disabled,
+        ...state[def.name],
+        onEdit: text => props.edit(def.name, text),
+        onReset: () => props.resetField(def.name),
+      });
+      const renderSection = (titleKey, open, onToggle, fieldDefs, dividerTop) => h('div', {
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          borderTop: dividerTop ? '0.5px solid var(--dsw-alias-border-l2, #333)' : undefined,
+        },
+      },
+        h('button', {
+          type: 'button',
+          'aria-expanded': open,
+          onClick: onToggle,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            width: '100%',
+            padding: '12px 0',
+            border: 'none',
+            background: 'none',
+            color: 'var(--dsw-alias-label-primary, #eee)',
+            fontSize: 13,
+            fontWeight: 600,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+            textAlign: 'left',
+          },
+        },
+          h('span', {
+            style: {
+              display: 'inline-block',
+              width: 12,
+              fontSize: 11,
+              color: 'var(--dsw-alias-label-tertiary, #888)',
+              textAlign: 'center',
+            },
+          }, open ? '▾' : '▸'),
+          t(titleKey),
+        ),
+        open
+          ? h('div', {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              borderTop: '0.5px solid var(--dsw-alias-border-l2, #333)',
+            },
+          }, ...fieldDefs.map(renderField))
+          : null,
+      );
       const form = h(SettingsForm, { labels, state, onSave: props.save, onDiscard: props.discard },
-        ...fields.map(def => h(SettingsValueField, {
-          key: def.name,
-          id: `plugin-config-kado-safety-${def.name}`,
-          label: t(def.label),
-          hint: t(def.hint),
-          overriddenLabel: t('overridden'),
-          resetLabel: t('reset'),
-          invalidLabel: t(def.invalid),
-          numeric: def.numeric === true,
-          disabled,
-          ...state[def.name],
-          onEdit: text => props.edit(def.name, text),
-          onReset: () => props.resetField(def.name),
-        })));
+        renderSection('sectionBasic', basicOpen, () => setBasicOpen(open => !open), [defs.count], false),
+        renderSection('sectionAdvanced', advancedOpen, () => setAdvancedOpen(open => !open), [defs.hosts, defs.maxAttempts, defs.field, defs.logFile], true),
+      );
       return h(React.Fragment, null, form, h(UserStatusSection, { t }));
     }
 
