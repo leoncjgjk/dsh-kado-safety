@@ -1,0 +1,77 @@
+# Kado Safety Identifier
+
+一个 DSH（DeepSeek Harness）插件：拦截发往 kado 端点（默认 `api.kado.so`）的 LLM 请求，自动为请求体注入轮询的 `safety_identifier`，在 429/408/5xx 或网络异常时换用户重试，并把每次尝试的时间与 token 用量追加到日志文件。
+
+## 功能
+
+- 轮询注入：按 `count` 维护虚拟用户池，自动补齐并轮流使用前 n 个 `usr_xxxxxxxx`
+- 冷却避让：最近报过 429 的用户在 30 秒冷却期内跳过，全员冷却时仍按轮询位使用，避免死锁
+- 错误自动切换：仅 429、408、5xx 与网络异常会换下一个用户重发，最多尝试 `maxAttempts` 次（含首次）；其余 4xx 直接记日志并返回
+- 用量日志：每次尝试记录时间、模型、用户、状态、耗时与 token 用量（JSONL）
+- 状态持久化：用户池与状态保存在日志同目录的 `kado-users.json`
+
+## 安装
+
+在 DSH profile 的 `package.json` 中添加 link 依赖和 bundle：
+
+```json
+{
+  "dependencies": {
+    "@local/kado-safety": "link:<本机插件目录>"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": ["@local/kado-safety"]
+    }
+  }
+}
+```
+
+插件目录自带的 `cordis.patch.yml` 会以默认配置插入 `kado-safety` 行；需要自定义时在 profile 的 `cordis.patch.yml` 里按 `id: kado-safety` 覆盖。
+
+## 配置
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `hosts` | string[] | `["api.kado.so"]` | 匹配的主机名（精确匹配或子域匹配） |
+| `count` | number | `4` | 虚拟用户数量；不足自动随机补齐，多出的保留但不参与轮询 |
+| `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次） |
+| `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
+| `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径，相对路径基于进程工作目录 |
+
+示例：
+
+```yaml
+- id: kado-safety
+  name: "@local/kado-safety"
+  config:
+    hosts:
+      - api.kado.so
+    count: 4
+    maxAttempts: 3
+    field: safety_identifier
+    logFile: ./kado-requests.log
+```
+
+## 请求日志（每行一个 JSON）
+
+```json
+{"time":"2026-01-01T12:00:00.000Z","model":"kado","user":"usr_9f81c2a0","attempt":1,"status":200,"durationMs":1234,"inputTokens":335,"outputTokens":3,"totalTokens":338}
+```
+
+字段：`time`（请求发起时间，ISO）、`model`、`user`（本轮注入的用户）、`attempt`、`status`（HTTP 状态或 `"error"` / `"canceled"`）、`durationMs`、错误时 `error`（错误体摘要，≤500 字符）、成功时 token 三项（上游未返回时缺省）。
+
+## 状态文件（`kado-users.json`，与日志同目录）
+
+```json
+{
+  "users": [
+    { "name": "usr_9f81c2a0", "lastStatus": 200, "last429At": 0,
+      "consecutive429": 0, "requests": 5, "lastUsedAt": "2026-01-01T12:00:00.000Z" }
+  ]
+}
+```
+
+## 工作机制
+
+插件加载时包一层 `globalThis.fetch`，所有发往匹配主机的请求都会经过插件：注入用户 → 转发 → 观测响应（SSE 逐行解析 `data:` 提取 usage/model；非流式克隆读取）→ 更新用户状态并写日志。插件禁用/卸载时恢复原 fetch。更多细节见 [docs/DETAIL.md](docs/DETAIL.md)。
