@@ -241,6 +241,42 @@ export async function apply(ctx, config = {}) {
       },
     });
   };
+  const clearUserState = () => {
+    pool = pool.map((u) => freshState(u.name));
+    cursor = pool.length ? cursor % pool.length : 0;
+    saveState();
+    return stateSnapshot();
+  };
+  const resetRecords = () => {
+    pool = [];
+    cursor = 0;
+    saveState();
+    return stateSnapshot();
+  };
+  const sendJson = (res, status, payload) => {
+    res.statusCode = status;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.end(JSON.stringify(payload));
+  };
+  const mutationHandler = action => async (req, res, peer) => {
+    if (peer?.principal?.kind !== 'owner') {
+      sendJson(res, 403, { error: 'owner access required' });
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.setHeader('allow', 'POST');
+      sendJson(res, 405, { error: 'method not allowed' });
+      return;
+    }
+    const essence = String(req.headers['content-type'] || '').split(';', 1)[0].trim().toLowerCase();
+    if (essence !== 'application/json') {
+      sendJson(res, 415, { error: 'content-type must be application/json' });
+      return;
+    }
+    sendJson(res, 200, action());
+  };
   const registerStateRoute = (webCtx) => {
     webCtx.effect?.(() => webCtx.webServer.register({
       kind: 'exact',
@@ -248,6 +284,18 @@ export async function apply(ctx, config = {}) {
       auth: 'required',
       resource: stateResource,
     }), 'kado-safety: state endpoint');
+    webCtx.effect?.(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/kado-safety/users/clear-state',
+      auth: 'required',
+      handler: mutationHandler(clearUserState),
+    }), 'kado-safety: clear state endpoint');
+    webCtx.effect?.(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/kado-safety/users/reset',
+      auth: 'required',
+      handler: mutationHandler(resetRecords),
+    }), 'kado-safety: reset records endpoint');
   };
 
   /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */

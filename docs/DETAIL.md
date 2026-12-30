@@ -63,8 +63,11 @@ OpenAI SDK client 并取当时的全局 fetch，因此所有发往匹配主机�
 页编辑并保存（`client.js` 注册 `plugins.bundle.config` 表单，持久化到 profile
 patch），修改后热生效。修改 `logFile` 时插件会先将旧状态保存到旧路径，再切换
 日志并重新加载新目录的 `kado-users.json`。设置表单下方会展示当前本地记录的
-用户状态（Host 通过只读路由 `GET /kado-safety/users` 返回快照，需已认证，页面
-每 5 秒刷新）。
+用户状态（Host 通过只读路由 `GET /kado-safety/users` 返回快照，需已认证且为
+owner，页面支持自动/手动刷新），表格下方提供两个带二次确认警告的操作：
+「清除用户状态」保留用户名与轮询游标、把各用户字段恢复默认
+（`POST /kado-safety/users/clear-state`）；「完全重置记录」清空全部用户与
+游标（`POST /kado-safety/users/reset`），下次请求会重新补齐用户池。
 
 ## 状态文件（kado-users.json）
 

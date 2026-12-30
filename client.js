@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const {
-      SettingsForm, SettingsFormModel, SettingsValueField, settingsTextField,
+      SettingsForm, SettingsFormModel, SettingsValueField, settingsTextField, Modal, Button,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
 
     const NS = 'kadoSafety';
@@ -12,6 +12,20 @@ window.__ModuleLoader__.load({
     const BUNDLE_NAME = '@local/kado-safety';
     const STATE_URL = '/kado-safety/users';
     const REFRESH_SECONDS = 5;
+    const ACTIONS = {
+      clearState: {
+        path: '/kado-safety/users/clear-state',
+        titleKey: 'clearStateTitle',
+        descriptionKey: 'clearStateDescription',
+        confirmKey: 'actionConfirmClear',
+      },
+      resetRecords: {
+        path: '/kado-safety/users/reset',
+        titleKey: 'resetRecordsTitle',
+        descriptionKey: 'resetRecordsDescription',
+        confirmKey: 'actionConfirmReset',
+      },
+    };
 
     const DICT = {
       zh: {
@@ -46,6 +60,18 @@ window.__ModuleLoader__.load({
         statusAutoRefresh: '自动刷新',
         statusCountdown: '{seconds} 秒后自动刷新',
         statusPaused: '自动刷新已暂停',
+        clearStateButton: '清除用户状态',
+        resetRecordsButton: '完全重置记录',
+        clearStateTitle: '清除用户状态',
+        clearStateDescription: '确认将所有虚拟用户的状态恢复为默认值吗？将清除请求数、最近状态、429 记录与使用时间，保留用户名称与轮询游标。此操作无法撤销。',
+        resetRecordsTitle: '完全重置记录',
+        resetRecordsDescription: '确认完全重置记录吗？将清空用户状态表中的全部用户与轮询游标，下次请求会重新生成虚拟用户。此操作无法撤销。',
+        actionCancel: '取消',
+        actionConfirmClear: '确认清除',
+        actionConfirmReset: '确认重置',
+        actionWorking: '处理中…',
+        actionClose: '关闭',
+        actionFailed: '操作失败：',
         statusLoading: '正在读取本地用户状态…',
         statusError: '读取用户状态失败：',
         statusEmpty: '还没有记录到任何虚拟用户。',
@@ -100,6 +126,18 @@ window.__ModuleLoader__.load({
         statusAutoRefresh: 'Auto refresh',
         statusCountdown: 'Auto refresh in {seconds}s',
         statusPaused: 'Auto refresh paused',
+        clearStateButton: 'Clear user states',
+        resetRecordsButton: 'Reset all records',
+        clearStateTitle: 'Clear user states',
+        clearStateDescription: 'Reset every virtual user to its default state? Requests, last status, 429 records, and last-used times will be cleared, while user names and the rotation cursor are kept. This cannot be undone.',
+        resetRecordsTitle: 'Reset all records',
+        resetRecordsDescription: 'Reset all records? Every user and the rotation cursor will be removed from the table, and new virtual users will be generated on the next request. This cannot be undone.',
+        actionCancel: 'Cancel',
+        actionConfirmClear: 'Clear states',
+        actionConfirmReset: 'Reset records',
+        actionWorking: 'Working…',
+        actionClose: 'Close',
+        actionFailed: 'Action failed: ',
         statusLoading: 'Loading local user status…',
         statusError: 'Failed to load user status: ',
         statusEmpty: 'No virtual users recorded yet.',
@@ -191,6 +229,9 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState({ loading: true, data: null, error: null });
       const [autoRefresh, setAutoRefresh] = React.useState(true);
       const [countdown, setCountdown] = React.useState(REFRESH_SECONDS);
+      const [pendingAction, setPendingAction] = React.useState(null);
+      const [actionBusy, setActionBusy] = React.useState(false);
+      const [actionError, setActionError] = React.useState(null);
       const seq = React.useRef(0);
       const load = React.useCallback(async () => {
         const id = ++seq.current;
@@ -234,8 +275,42 @@ window.__ModuleLoader__.load({
         if (autoRefresh) setCountdown(REFRESH_SECONDS);
         load();
       };
+      const openDialog = (action) => {
+        if (actionBusy) return;
+        setActionError(null);
+        setPendingAction(action);
+      };
+      const closeDialog = () => {
+        if (actionBusy) return;
+        setPendingAction(null);
+        setActionError(null);
+      };
+      const confirmAction = async () => {
+        const action = pendingAction ? ACTIONS[pendingAction] : null;
+        if (!action || actionBusy) return;
+        setActionBusy(true);
+        setActionError(null);
+        try {
+          const res = await fetch(action.path, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            cache: 'no-store',
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          seq.current += 1;
+          setStatus({ loading: false, data, error: null });
+          setPendingAction(null);
+          if (autoRefresh) setCountdown(REFRESH_SECONDS);
+        } catch (error) {
+          setActionError(error?.message || String(error));
+        } finally {
+          setActionBusy(false);
+        }
+      };
 
       const { data, loading, error } = status;
+      const activeAction = pendingAction ? ACTIONS[pendingAction] : null;
       const labelStyle = { color: 'var(--dsw-alias-label-secondary, #aaa)', fontSize: 12 };
       const cellStyle = {
         padding: '6px 8px',
@@ -356,6 +431,46 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 } },
+            h(Button, {
+              variant: 'outline',
+              size: 'sm',
+              disabled: loading || actionBusy || data.users.length === 0,
+              onClick: () => openDialog('clearState'),
+            }, t('clearStateButton')),
+            h(Button, {
+              variant: 'outline',
+              size: 'sm',
+              disabled: loading || actionBusy || data.users.length === 0,
+              onClick: () => openDialog('resetRecords'),
+              style: {
+                color: toneColor('danger'),
+                borderColor: 'var(--dsw-alias-state-error-primary, #dc2626)',
+              },
+            }, t('resetRecordsButton')),
+          ),
+          h(Modal, {
+            open: activeAction !== null,
+            onClose: closeDialog,
+            title: activeAction ? t(activeAction.titleKey) : '',
+            closeLabel: t('actionClose'),
+            tone: 'warning',
+            description: activeAction ? t(activeAction.descriptionKey) : undefined,
+            footer: activeAction ? h(React.Fragment, null,
+              h(Button, { variant: 'outline', size: 'sm', disabled: actionBusy, onClick: closeDialog }, t('actionCancel')),
+              h(Button, {
+                variant: 'primary',
+                size: 'sm',
+                disabled: actionBusy,
+                onClick: confirmAction,
+                style: pendingAction === 'resetRecords'
+                  ? { background: 'var(--dsw-alias-state-error-primary, #dc2626)', color: '#fff' }
+                  : undefined,
+              }, actionBusy ? t('actionWorking') : t(activeAction.confirmKey)),
+            ) : undefined,
+          }, actionError
+            ? h('p', { style: { margin: 0, color: toneColor('danger'), fontSize: 12 } }, `${t('actionFailed')}${actionError}`)
+            : null),
         ) : null,
       );
     }
