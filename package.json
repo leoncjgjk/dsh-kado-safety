@@ -7,7 +7,7 @@
   "homepage": "https://github.com/leoncjgjk/dsh-kado-safety#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/leoncjgjk/dsh-kado-safety.git"
+    "url": "git+https://github.com/leoncjgjk/dsh-kado-safety.git"
   },
   "bugs": {
     "url": "https://github.com/leoncjgjk/dsh-kado-safety/issues"
