@@ -170,7 +170,7 @@ export async function apply(ctx, config = {}) {
     return { user: u, exhausted: true };
   };
 
-  /** 把结果记到用户名后面；lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。状态延后由请求收尾统一落盘。 */
+  /** 把结果记到用户名后面；429 立即落盘，其余结果由请求收尾统一落盘。lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。 */
   const markUser = (user, status, { outcome = null, resetAt = 0 } = {}) => {
     const now = Date.now();
     if (typeof status === 'number') user.lastStatus = status;
@@ -181,6 +181,7 @@ export async function apply(ctx, config = {}) {
       user.last429At = now;
       user.last429ResetAt = resetAt > now ? resetAt : nextUtcMidnight(now);
       user.consecutive429 += 1;
+      saveState();
     } else {
       user.consecutive429 = 0;
     }
