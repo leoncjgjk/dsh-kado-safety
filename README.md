@@ -41,7 +41,7 @@
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径，相对路径基于进程工作目录 |
 
-以上 5 项均标记为 `volatile()`，可在插件设置页热更新：`hosts` 逗号分隔；`count` 需为 ≥1 的整数；`maxAttempts` 需为 ≥0 的整数（0 表示自动：`ceil(count / 2)`）；修改 `logFile` 会自动切换日志文件并重新加载同目录的 `kado-users.json`。设置页分「基础设置 / 高级设置」两个可折叠分区，下方展示当前本地记录的用户状态，并提供带二次确认的「清除用户状态」与「完全重置记录」操作。
+以上 5 项均标记为 `volatile()`，可在插件设置页热更新：`hosts` 逗号分隔；`count` 需为 ≥1 的整数；`maxAttempts` 需为 ≥0 的整数（0 表示自动：`ceil(count / 2)`）；修改 `logFile` 会自动切换日志文件并重新加载同目录的 `kado-users.json`。设置页分「基础设置 / 高级设置」两个可折叠分区，下方展示当前本地记录的用户状态，并提供带二次确认的「清除用户状态」与「完全重置记录」操作；完全重置前会把当前状态备份到同目录 `kado-users.backup.json`（只保留最新一份），表格左下角可查看备份时间并手动恢复。
 
 示例：
 

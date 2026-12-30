@@ -9,7 +9,7 @@
  * Retry-After，解析不到则回退到下一个 UTC 0 点）的用户跳过。
  *
  * 错误自动切换：响应 429、408、5xx 或网络异常时，先记日志，再换下一个用户
- * 重发，最多尝试 maxAttempts 次（默认 3，含首次）；其余 4xx（参数/鉴权错误）
+ * 重发，最多尝试 maxAttempts 次（默认 0，自动按 ceil(count / 2)，含首次）；其余 4xx（参数/鉴权错误）
  * 不重试，直接返回。全员都被跳过时本次 429 后提前结束重试；最终错误响应会
  * 在官方错误原文前附加插件运行说明。
  *
@@ -21,7 +21,7 @@
  * @module @local/kado-safety
  */
 import z from '@deepseek-ai/schemastery';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -129,25 +129,49 @@ export async function apply(ctx, config = {}) {
   // 加载用户池与状态（信息记录在用户名后面，cursor 一起持久化）
   let pool = [];
   let cursor = 0;
+  const normalizeUsers = list => list
+    .filter((u) => u && typeof u.name === 'string')
+    .map((u) => {
+      const state = { ...freshState(u.name), ...u };
+      if (typeof state.lastStatus !== 'number') {
+        // 兼容旧状态：把 canceled/error 等非 HTTP 结果挪到 lastOutcome
+        state.lastOutcome = state.lastOutcome ?? state.lastStatus;
+        state.lastStatus = 0;
+      }
+      return state;
+    });
+  const backupFile = () => join(dirname(stateFile), 'kado-users.backup.json');
+  const readBackup = () => {
+    const file = backupFile();
+    try {
+      if (!existsSync(file)) return null;
+      const parsed = JSON.parse(readFileSync(file, 'utf8'));
+      if (!Array.isArray(parsed?.users)) return null;
+      let savedAt = typeof parsed.savedAt === 'string' ? parsed.savedAt : null;
+      if (!savedAt) {
+        try { savedAt = statSync(file).mtime.toISOString(); } catch { savedAt = null; }
+      }
+      return {
+        savedAt,
+        users: normalizeUsers(parsed.users),
+        cursor: Number.isInteger(parsed.cursor) && parsed.cursor >= 0 ? parsed.cursor : 0,
+      };
+    } catch (error) {
+      ctx.logger.warn('kado-safety: backup file unreadable: %s', error);
+      return null;
+    }
+  };
+  const backupInfo = () => {
+    const backup = readBackup();
+    return { exists: backup !== null, savedAt: backup?.savedAt ?? null, users: backup?.users.length ?? 0 };
+  };
   const loadState = () => {
     pool = [];
     cursor = 0;
     try {
       if (existsSync(stateFile)) {
         const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
-        if (Array.isArray(parsed?.users)) {
-          pool = parsed.users
-            .filter((u) => u && typeof u.name === 'string')
-            .map((u) => {
-              const state = { ...freshState(u.name), ...u };
-              if (typeof state.lastStatus !== 'number') {
-                // 兼容旧状态：把 canceled/error 等非 HTTP 结果挪到 lastOutcome
-                state.lastOutcome = state.lastOutcome ?? state.lastStatus;
-                state.lastStatus = 0;
-              }
-              return state;
-            });
-        }
+        if (Array.isArray(parsed?.users)) pool = normalizeUsers(parsed.users);
         if (Number.isInteger(parsed?.cursor) && parsed.cursor >= 0) cursor = parsed.cursor;
       }
     } catch (error) {
@@ -211,6 +235,7 @@ export async function apply(ctx, config = {}) {
         stateFile,
       },
       cursor,
+      backup: backupInfo(),
       users: pool.map((u, index) => ({
         name: u.name,
         active: index < count,
@@ -247,9 +272,27 @@ export async function apply(ctx, config = {}) {
     saveState();
     return stateSnapshot();
   };
+  const writeBackup = () => {
+    const file = backupFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ savedAt: new Date().toISOString(), users: pool, cursor }, null, 2)}\n`, 'utf8');
+  };
   const resetRecords = () => {
+    writeBackup();
     pool = [];
     cursor = 0;
+    saveState();
+    return stateSnapshot();
+  };
+  const restoreRecords = () => {
+    const backup = readBackup();
+    if (!backup) {
+      const error = new Error('backup not found');
+      error.statusCode = 404;
+      throw error;
+    }
+    pool = backup.users;
+    cursor = backup.users.length ? backup.cursor % backup.users.length : 0;
     saveState();
     return stateSnapshot();
   };
@@ -275,7 +318,13 @@ export async function apply(ctx, config = {}) {
       sendJson(res, 415, { error: 'content-type must be application/json' });
       return;
     }
-    sendJson(res, 200, action());
+    try {
+      sendJson(res, 200, action());
+    } catch (error) {
+      ctx.logger.warn('kado-safety: state action failed: %s', error);
+      const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+      sendJson(res, status, { error: error?.message || String(error) });
+    }
   };
   const registerStateRoute = (webCtx) => {
     webCtx.effect?.(() => webCtx.webServer.register({
@@ -296,6 +345,12 @@ export async function apply(ctx, config = {}) {
       auth: 'required',
       handler: mutationHandler(resetRecords),
     }), 'kado-safety: reset records endpoint');
+    webCtx.effect?.(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/kado-safety/users/restore',
+      auth: 'required',
+      handler: mutationHandler(restoreRecords),
+    }), 'kado-safety: restore backup endpoint');
   };
 
   /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */

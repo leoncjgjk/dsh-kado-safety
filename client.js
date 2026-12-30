@@ -25,6 +25,12 @@ window.__ModuleLoader__.load({
         descriptionKey: 'resetRecordsDescription',
         confirmKey: 'actionConfirmReset',
       },
+      restoreBackup: {
+        path: '/kado-safety/users/restore',
+        titleKey: 'restoreBackupTitle',
+        descriptionKey: 'restoreBackupDescription',
+        confirmKey: 'actionConfirmRestore',
+      },
     };
 
     const DICT = {
@@ -72,6 +78,11 @@ window.__ModuleLoader__.load({
         actionWorking: '处理中…',
         actionClose: '关闭',
         actionFailed: '操作失败：',
+        backupHint: '本地有 {time} 的备份，',
+        backupRestoreLink: '可手动恢复',
+        restoreBackupTitle: '恢复本地备份',
+        restoreBackupDescription: '确认使用 {time} 的备份覆盖当前用户状态吗？当前用户记录将被替换，此操作无法撤销。',
+        actionConfirmRestore: '确认恢复',
         statusLoading: '正在读取本地用户状态…',
         statusError: '读取用户状态失败：',
         statusEmpty: '还没有记录到任何虚拟用户。',
@@ -138,6 +149,11 @@ window.__ModuleLoader__.load({
         actionWorking: 'Working…',
         actionClose: 'Close',
         actionFailed: 'Action failed: ',
+        backupHint: 'Local backup from {time}, ',
+        backupRestoreLink: 'restore manually',
+        restoreBackupTitle: 'Restore local backup',
+        restoreBackupDescription: 'Restore from the backup taken at {time}? Current user records will be replaced. This cannot be undone.',
+        actionConfirmRestore: 'Restore backup',
         statusLoading: 'Loading local user status…',
         statusError: 'Failed to load user status: ',
         statusEmpty: 'No virtual users recorded yet.',
@@ -431,23 +447,57 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ),
-          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 } },
-            h(Button, {
-              variant: 'outline',
-              size: 'sm',
-              disabled: loading || actionBusy || data.users.length === 0,
-              onClick: () => openDialog('clearState'),
-            }, t('clearStateButton')),
-            h(Button, {
-              variant: 'outline',
-              size: 'sm',
-              disabled: loading || actionBusy || data.users.length === 0,
-              onClick: () => openDialog('resetRecords'),
-              style: {
-                color: toneColor('danger'),
-                borderColor: 'var(--dsw-alias-state-error-primary, #dc2626)',
-              },
-            }, t('resetRecordsButton')),
+          h('div', {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              marginTop: 12,
+              flexWrap: 'wrap',
+            },
+          },
+            h('div', { style: { ...labelStyle, fontSize: 11, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' } },
+              data.backup?.exists
+                ? h(React.Fragment, null,
+                  h('span', null, formatText(t, 'backupHint', { time: formatTime(data.backup.savedAt) })),
+                  h('button', {
+                    type: 'button',
+                    disabled: loading || actionBusy,
+                    onClick: () => openDialog('restoreBackup'),
+                    style: {
+                      border: 'none',
+                      background: 'none',
+                      padding: 0,
+                      color: 'var(--dsw-alias-brand-primary, #247bbf)',
+                      fontSize: 11,
+                      fontFamily: 'inherit',
+                      textDecoration: 'underline',
+                      cursor: loading || actionBusy ? 'default' : 'pointer',
+                      opacity: loading || actionBusy ? 0.6 : 1,
+                    },
+                  }, t('backupRestoreLink')),
+                )
+                : null,
+            ),
+            h('div', { style: { display: 'flex', gap: 8 } },
+              h(Button, {
+                variant: 'outline',
+                size: 'sm',
+                disabled: loading || actionBusy || data.users.length === 0,
+                onClick: () => openDialog('clearState'),
+              }, t('clearStateButton')),
+              h(Button, {
+                variant: 'outline',
+                size: 'sm',
+                disabled: loading || actionBusy || data.users.length === 0,
+                onClick: () => openDialog('resetRecords'),
+                style: {
+                  color: toneColor('danger'),
+                  borderColor: 'var(--dsw-alias-state-error-primary, #dc2626)',
+                },
+              }, t('resetRecordsButton')),
+            ),
           ),
           h(Modal, {
             open: activeAction !== null,
@@ -455,7 +505,11 @@ window.__ModuleLoader__.load({
             title: activeAction ? t(activeAction.titleKey) : '',
             closeLabel: t('actionClose'),
             tone: 'warning',
-            description: activeAction ? t(activeAction.descriptionKey) : undefined,
+            description: activeAction
+              ? (pendingAction === 'restoreBackup'
+                ? formatText(t, activeAction.descriptionKey, { time: formatTime(data.backup?.savedAt) })
+                : t(activeAction.descriptionKey))
+              : undefined,
             footer: activeAction ? h(React.Fragment, null,
               h(Button, { variant: 'outline', size: 'sm', disabled: actionBusy, onClick: closeDialog }, t('actionCancel')),
               h(Button, {
@@ -463,7 +517,7 @@ window.__ModuleLoader__.load({
                 size: 'sm',
                 disabled: actionBusy,
                 onClick: confirmAction,
-                style: pendingAction === 'resetRecords'
+                style: pendingAction === 'resetRecords' || pendingAction === 'restoreBackup'
                   ? { background: 'var(--dsw-alias-state-error-primary, #dc2626)', color: '#fff' }
                   : undefined,
               }, actionBusy ? t('actionWorking') : t(activeAction.confirmKey)),

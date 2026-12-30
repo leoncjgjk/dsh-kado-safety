@@ -66,8 +66,11 @@ patch），修改后热生效。修改 `logFile` 时插件会先将旧状态保�
 用户状态（Host 通过只读路由 `GET /kado-safety/users` 返回快照，需已认证且为
 owner，页面支持自动/手动刷新），表格下方提供两个带二次确认警告的操作：
 「清除用户状态」保留用户名与轮询游标、把各用户字段恢复默认
-（`POST /kado-safety/users/clear-state`）；「完全重置记录」清空全部用户与
-游标（`POST /kado-safety/users/reset`），下次请求会重新补齐用户池。
+（`POST /kado-safety/users/clear-state`）；「完全重置记录」会先把当前状态备份到
+同目录的 `kado-users.backup.json`（只保留最新一份），再清空全部用户与游标
+（`POST /kado-safety/users/reset`），下次请求会重新补齐用户池。表格左下角会
+显示最近一次备份的时间，可点击手动恢复（`POST /kado-safety/users/restore`，
+恢复后备份文件仍保留，可再次恢复）。
 
 ## 状态文件（kado-users.json）
 
