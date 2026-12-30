@@ -1,0 +1,10 @@
+- insert:
+    - id: kado-safety
+      name: '@local/kado-safety'
+      config:
+        hosts:
+          - api.kado.so
+        count: 4
+        maxAttempts: 3
+        field: safety_identifier
+        logFile: ./kado-requests.log

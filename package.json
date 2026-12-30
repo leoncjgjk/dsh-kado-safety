@@ -1,0 +1,31 @@
+{
+  "name": "@local/kado-safety",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Injects a rotating safety_identifier into requests aimed at the kado endpoint, retries with the next user on 429/408/5xx or network errors, and logs per-attempt time and token usage.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.21.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Kado 安全标识注入",
+    "description": "检测发往 kado 端点的请求，按配置的用户数量自动补齐并轮询注入 safety_identifier；429/408/5xx 或网络异常时记日志并自动换用户重试（次数可配），其余 4xx 直接返回；记录每次尝试的时间与 token 用量。",
+    "detail": "docs/DETAIL.md"
+  }
+}
