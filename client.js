@@ -98,6 +98,8 @@ window.__ModuleLoader__.load({
         colConsecutive429: '连续 429',
         colLastUsed: '上次使用',
         colResetAt: '429 重置时间',
+        colTodayTokens: '当日 Token',
+        colTodayTokensHint: '估算值：汇总当日（UTC）请求日志中的 totalTokens',
         stateUnused: '未使用',
         stateSkipped: '429 跳过中',
         stateInactive: '池外',
@@ -169,6 +171,8 @@ window.__ModuleLoader__.load({
         colConsecutive429: 'Consecutive 429',
         colLastUsed: 'Last used',
         colResetAt: '429 reset time',
+        colTodayTokens: 'Today tokens',
+        colTodayTokensHint: 'Estimate: sum of totalTokens in today\'s (UTC) request log',
         stateUnused: 'Unused',
         stateSkipped: '429 skipped',
         stateInactive: 'Out of pool',
@@ -410,9 +414,10 @@ window.__ModuleLoader__.load({
               h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
                 h('thead', null,
                   h('tr', null,
-                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt'].map((key, index) =>
+                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt', 'colTodayTokens'].map((key, index) =>
                       h('th', {
                         key,
+                        title: key === 'colTodayTokens' ? t('colTodayTokensHint') : undefined,
                         style: index === 0 ? { ...headerStyle, borderLeft: '3px solid transparent' } : headerStyle,
                       }, t(key))),
                   ),
@@ -442,6 +447,8 @@ window.__ModuleLoader__.load({
                       h('td', { style: { ...rowCellStyle, title: user.lastUsedAt || '' } }, formatTime(user.lastUsedAt)),
                       h('td', { style: { ...rowCellStyle, title: user.last429ResetAt ? new Date(user.last429ResetAt).toISOString() : '' } },
                         user.last429ResetAt ? formatTime(user.last429ResetAt) : '—'),
+                      h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } },
+                        Number(user.todayTokens || 0).toLocaleString()),
                     );
                   }),
                 ),

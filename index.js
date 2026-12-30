@@ -220,9 +220,37 @@ export async function apply(ctx, config = {}) {
     const resetAt = u.last429ResetAt || (u.last429At ? utcDayStart(u.last429At) + DAY_MS : 0);
     return resetAt > now || now - u.last429At < COOLDOWN_MS;
   };
+  /** 汇总当日（UTC）日志中每个用户消耗的 totalTokens，用于设置页估算展示。 */
+  const todayTokenTotals = (now) => {
+    const totals = new Map();
+    const dayStart = utcDayStart(now);
+    try {
+      if (!existsSync(logFile)) return totals;
+      const raw = readFileSync(logFile, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        let entry;
+        try { entry = JSON.parse(line); } catch { continue; }
+        if (typeof entry?.user !== 'string') continue;
+        const time = Date.parse(entry.time);
+        if (!Number.isFinite(time) || time < dayStart) continue;
+        const input = Number(entry.inputTokens) || 0;
+        const output = Number(entry.outputTokens) || 0;
+        const total = Number.isFinite(Number(entry.totalTokens)) && entry.totalTokens !== undefined && entry.totalTokens !== null
+          ? Number(entry.totalTokens)
+          : input + output;
+        if (!Number.isFinite(total) || total <= 0) continue;
+        totals.set(entry.user, (totals.get(entry.user) || 0) + total);
+      }
+    } catch (error) {
+      ctx.logger.warn('kado-safety: token log unreadable: %s', error);
+    }
+    return totals;
+  };
   const stateSnapshot = () => {
     const now = Date.now();
     const count = currentCount();
+    const tokenTotals = todayTokenTotals(now);
     return {
       updatedAt: new Date(now).toISOString(),
       config: {
@@ -246,6 +274,7 @@ export async function apply(ctx, config = {}) {
         consecutive429: u.consecutive429,
         requests: u.requests,
         lastUsedAt: u.lastUsedAt,
+        todayTokens: tokenTotals.get(u.name) || 0,
         skipped: isSkipped(u, now),
       })),
     };

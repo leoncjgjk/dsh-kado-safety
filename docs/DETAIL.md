@@ -70,7 +70,9 @@ owner，页面支持自动/手动刷新），表格下方提供两个带二次�
 同目录的 `kado-users.backup.json`（只保留最新一份），再清空全部用户与游标
 （`POST /kado-safety/users/reset`），下次请求会重新补齐用户池。表格左下角会
 显示最近一次备份的时间，可点击手动恢复（`POST /kado-safety/users/restore`，
-恢复后备份文件仍保留，可再次恢复）。
+恢复后备份文件仍保留，可再次恢复）。状态表最后一列为当日（UTC）Token 估算
+值，由 Host 汇总当日请求日志中各用户的 `totalTokens`（缺失时用
+`inputTokens + outputTokens`）得出。
 
 ## 状态文件（kado-users.json）
 
