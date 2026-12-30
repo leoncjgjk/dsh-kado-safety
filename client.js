@@ -241,6 +241,16 @@ window.__ModuleLoader__.load({
       return t(key).replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
     }
 
+    function formatCompactTokens(value) {
+      const n = Number(value) || 0;
+      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+      if (n >= 1_000) {
+        const text = (n / 1_000).toFixed(1).replace(/\.0$/, '');
+        return text === '1000' ? '1M' : `${text}K`;
+      }
+      return String(Math.round(n));
+    }
+
     function describeUser(user, t) {
       if (user.skipped) {
         return {
@@ -497,8 +507,10 @@ window.__ModuleLoader__.load({
                       h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.requests ?? 0)),
                       h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.consecutive429 ?? 0)),
                       h('td', { style: { ...rowCellStyle, title: user.lastUsedAt || '' } }, formatTime(user.lastUsedAt)),
-                      h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } },
-                        Number(user.todayTokens || 0).toLocaleString()),
+                      h('td', {
+                        style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' },
+                        title: Number(user.todayTokens || 0).toLocaleString(),
+                      }, formatCompactTokens(user.todayTokens)),
                     );
                   }),
                 ),
