@@ -5,6 +5,6 @@
         hosts:
           - api.kado.so
         count: 5
-        maxAttempts: 3
+        maxAttempts: 0
         field: safety_identifier
         logFile: ./kado-requests.log

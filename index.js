@@ -30,8 +30,8 @@ export const Config = z.object({
   hosts: z.array(z.string()).default(['api.kado.so']).volatile(),
   /** 虚拟用户数量。请求前检查，不足自动随机补齐，够则轮流使用前 n 个。 */
   count: z.number().step(1).min(1).default(5).volatile(),
-  /** 单次请求最多尝试次数（含首次）。错误时换用户重发，用尽返回最后错误响应。 */
-  maxAttempts: z.number().step(1).min(1).default(3).volatile(),
+  /** 单次请求最多尝试次数（含首次）；0 表示自动管理（按虚拟用户数量 / 2 向上取整）。 */
+  maxAttempts: z.number().step(1).min(0).default(0).volatile(),
   /** 注入的请求体字段名。默认 safety_identifier。 */
   field: z.string().default('safety_identifier').volatile(),
   /** 请求日志（JSONL）输出路径，相对路径基于进程工作目录；用户状态文件存于同目录 kado-users.json。 */
@@ -40,7 +40,8 @@ export const Config = z.object({
 
 const DEFAULT_HOSTS = ['api.kado.so'];
 const DEFAULT_COUNT = 5;
-const DEFAULT_MAX_ATTEMPTS = 3;
+/** 0 表示自动：ceil(虚拟用户数量 / 2)。 */
+const DEFAULT_MAX_ATTEMPTS = 0;
 /** 最近报 429 的用户跳过冷却期（毫秒）；跨日重置前保留兜底冷却。 */
 const COOLDOWN_MS = 30_000;
 const DAY_MS = 86_400_000;
@@ -111,9 +112,14 @@ export async function apply(ctx, config = {}) {
     const n = Number(read(config.count, DEFAULT_COUNT));
     return Number.isFinite(n) && n >= 1 ? Math.floor(n) : DEFAULT_COUNT;
   };
-  const currentMaxAttempts = () => {
+  const configuredMaxAttempts = () => {
     const n = Number(read(config.maxAttempts, DEFAULT_MAX_ATTEMPTS));
     return Number.isFinite(n) && n >= 1 ? Math.floor(n) : DEFAULT_MAX_ATTEMPTS;
+  };
+  const currentMaxAttempts = () => {
+    const configured = configuredMaxAttempts();
+    if (configured === 0) return Math.max(1, Math.ceil(currentCount() / 2));
+    return configured;
   };
   const currentField = () => String(read(config.field, 'safety_identifier') || 'safety_identifier');
   const currentLogFile = () => String(read(config.logFile, './kado-requests.log') || './kado-requests.log');
@@ -190,6 +196,60 @@ export async function apply(ctx, config = {}) {
     const resetAt = u.last429ResetAt || (u.last429At ? utcDayStart(u.last429At) + DAY_MS : 0);
     return resetAt > now || now - u.last429At < COOLDOWN_MS;
   };
+  const stateSnapshot = () => {
+    const now = Date.now();
+    const count = currentCount();
+    return {
+      updatedAt: new Date(now).toISOString(),
+      config: {
+        hosts: currentHosts(),
+        count,
+        maxAttempts: configuredMaxAttempts(),
+        effectiveMaxAttempts: currentMaxAttempts(),
+        field: currentField(),
+        logFile,
+        stateFile,
+      },
+      cursor,
+      users: pool.map((u, index) => ({
+        name: u.name,
+        active: index < count,
+        lastStatus: u.lastStatus,
+        lastOutcome: u.lastOutcome,
+        last429At: u.last429At,
+        last429ResetAt: u.last429ResetAt,
+        consecutive429: u.consecutive429,
+        requests: u.requests,
+        lastUsedAt: u.lastUsedAt,
+        skipped: isSkipped(u, now),
+      })),
+    };
+  };
+  const stateResource = async (request, peer) => {
+    if (peer?.principal?.kind !== 'owner') {
+      return new Response(JSON.stringify({ error: 'owner access required' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    return new Response(JSON.stringify(stateSnapshot()), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  };
+  const registerStateRoute = (webCtx) => {
+    webCtx.effect?.(() => webCtx.webServer.register({
+      kind: 'exact',
+      path: '/kado-safety/users',
+      auth: 'required',
+      resource: stateResource,
+    }), 'kado-safety: state endpoint');
+  };
+
   /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */
   const pickUser = () => {
     ensurePool();
@@ -556,4 +616,10 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => () => {
     if (globalThis.fetch === wrapped) globalThis.fetch = original;
   }, 'kado-safety: restore global fetch');
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], registerStateRoute);
+  } else if (ctx.webServer?.register) {
+    registerStateRoute(ctx);
+  }
 }

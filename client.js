@@ -10,6 +10,8 @@ window.__ModuleLoader__.load({
     const NS = 'kadoSafety';
     const SETTINGS_NS = 'kado-safety';
     const BUNDLE_NAME = '@local/kado-safety';
+    const STATE_URL = '/kado-safety/users';
+    const REFRESH_MS = 5000;
 
     const DICT = {
       zh: {
@@ -21,8 +23,8 @@ window.__ModuleLoader__.load({
         countHint: '池中轮询使用的安全标识数量；不足时自动随机补齐。',
         countInvalid: '请输入大于等于 1 的整数。',
         maxAttemptsLabel: '最大尝试次数',
-        maxAttemptsHint: '单次请求最多尝试次数（含首次），错误时换用户重试。',
-        maxAttemptsInvalid: '请输入大于等于 1 的整数。',
+        maxAttemptsHint: '单次请求最多尝试次数（含首次）；0 表示自动管理，按虚拟用户数量 / 2 向上取整。',
+        maxAttemptsInvalid: '请输入大于等于 0 的整数。',
         fieldLabel: '注入字段名',
         fieldHint: '写入请求体的字段名，默认 safety_identifier。',
         logFileLabel: '请求日志路径',
@@ -35,6 +37,31 @@ window.__ModuleLoader__.load({
         save: '保存',
         saving: '保存中…',
         saveFailed: '本部署没有接受这些值，已保留供你修改。',
+        statusTitle: '当前本地记录的用户状态',
+        statusSubtitle: '来自状态文件 kado-users.json，每 5 秒自动刷新。',
+        statusRefresh: '刷新',
+        statusRefreshing: '刷新中…',
+        statusLoading: '正在读取本地用户状态…',
+        statusError: '读取用户状态失败：',
+        statusEmpty: '还没有记录到任何虚拟用户。',
+        statusPool: '用户池',
+        statusMaxAttempts: '最大尝试次数',
+        statusAuto: '自动，ceil(count / 2)',
+        statusCursor: '轮询游标',
+        statusLogFile: '日志路径',
+        statusUpdated: '更新时间',
+        colUser: '用户',
+        colState: '状态',
+        colRequests: '请求数',
+        colConsecutive429: '连续 429',
+        colLastUsed: '上次使用',
+        colResetAt: '429 重置时间',
+        stateUnused: '未使用',
+        stateSkipped: '429 跳过中',
+        stateInactive: '池外',
+        outcomeError: '网络异常',
+        outcomeCanceled: '已取消',
+        outcomeAborted: '已中止',
       },
       en: {
         summary: 'User pool, retry attempts, matched hosts, and log path settings',
@@ -45,8 +72,8 @@ window.__ModuleLoader__.load({
         countHint: 'Number of rotating safety identifiers; the pool is auto-filled when short.',
         countInvalid: 'Enter an integer greater than or equal to 1.',
         maxAttemptsLabel: 'Max attempts',
-        maxAttemptsHint: 'Maximum attempts per request (including the first), retrying with another user on errors.',
-        maxAttemptsInvalid: 'Enter an integer greater than or equal to 1.',
+        maxAttemptsHint: 'Maximum attempts per request (including the first); 0 means auto (ceil(user pool size / 2)).',
+        maxAttemptsInvalid: 'Enter an integer greater than or equal to 0.',
         fieldLabel: 'Injected field name',
         fieldHint: 'Request body field name; defaults to safety_identifier.',
         logFileLabel: 'Request log path',
@@ -59,10 +86,35 @@ window.__ModuleLoader__.load({
         save: 'Save',
         saving: 'Saving…',
         saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
+        statusTitle: 'Current locally recorded user status',
+        statusSubtitle: 'From kado-users.json; refreshes automatically every 5 seconds.',
+        statusRefresh: 'Refresh',
+        statusRefreshing: 'Refreshing…',
+        statusLoading: 'Loading local user status…',
+        statusError: 'Failed to load user status: ',
+        statusEmpty: 'No virtual users recorded yet.',
+        statusPool: 'Pool size',
+        statusMaxAttempts: 'Max attempts',
+        statusAuto: 'auto, ceil(count / 2)',
+        statusCursor: 'Cursor',
+        statusLogFile: 'Log path',
+        statusUpdated: 'Updated',
+        colUser: 'User',
+        colState: 'Status',
+        colRequests: 'Requests',
+        colConsecutive429: 'Consecutive 429',
+        colLastUsed: 'Last used',
+        colResetAt: '429 reset time',
+        stateUnused: 'Unused',
+        stateSkipped: '429 skipped',
+        stateInactive: 'Out of pool',
+        outcomeError: 'Network error',
+        outcomeCanceled: 'Canceled',
+        outcomeAborted: 'Aborted',
       },
     };
 
-    function positiveIntField(field) {
+    function intField(field, min) {
       return {
         field,
         format: value => (typeof value === 'number' ? String(value) : ''),
@@ -70,7 +122,7 @@ window.__ModuleLoader__.load({
           const trimmed = text.trim();
           if (trimmed === '') return { kind: 'clear' };
           const value = Number(trimmed);
-          if (!Number.isInteger(value) || value < 1) return undefined;
+          if (!Number.isInteger(value) || value < min) return undefined;
           return { kind: 'set', value };
         },
       };
@@ -87,6 +139,151 @@ window.__ModuleLoader__.load({
         return { kind: 'set', value: hosts };
       },
     };
+
+    function formatTime(value) {
+      if (!value) return '—';
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return String(value);
+      return date.toLocaleString();
+    }
+
+    function describeUser(user, t) {
+      if (user.skipped) return { text: t('stateSkipped'), tone: 'warn' };
+      const outcomeMap = {
+        error: t('outcomeError'),
+        canceled: t('outcomeCanceled'),
+        aborted: t('outcomeAborted'),
+      };
+      const parts = [];
+      if (typeof user.lastStatus === 'number' && user.lastStatus > 0) parts.push(String(user.lastStatus));
+      if (user.lastOutcome && outcomeMap[user.lastOutcome]) parts.push(outcomeMap[user.lastOutcome]);
+      if (parts.length === 0) return { text: t('stateUnused'), tone: 'muted' };
+      const tone = (typeof user.lastStatus === 'number' && user.lastStatus >= 400) || user.lastOutcome ? 'danger' : 'ok';
+      return { text: parts.join(' · '), tone };
+    }
+
+    function toneColor(tone) {
+      if (tone === 'warn') return 'var(--dsw-alias-label-warning, #d97706)';
+      if (tone === 'danger') return 'var(--dsw-alias-label-danger, #dc2626)';
+      if (tone === 'ok') return 'var(--dsw-alias-label-success, #16a34a)';
+      return 'var(--dsw-alias-label-tertiary, #888)';
+    }
+
+    function UserStatusSection({ t }) {
+      const [status, setStatus] = React.useState({ loading: true, data: null, error: null });
+      const seq = React.useRef(0);
+      const load = React.useCallback(async () => {
+        const id = ++seq.current;
+        setStatus(prev => ({ ...prev, loading: true }));
+        try {
+          const res = await fetch(STATE_URL, { headers: { accept: 'application/json' }, cache: 'no-store' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (seq.current === id) setStatus({ loading: false, data, error: null });
+        } catch (error) {
+          if (seq.current === id) {
+            setStatus(prev => ({ loading: false, data: prev.data, error: error?.message || String(error) }));
+          }
+        }
+      }, []);
+      React.useEffect(() => {
+        load();
+        const timer = setInterval(load, REFRESH_MS);
+        return () => {
+          seq.current += 1;
+          clearInterval(timer);
+        };
+      }, [load]);
+
+      const { data, loading, error } = status;
+      const labelStyle = { color: 'var(--dsw-alias-label-secondary, #aaa)', fontSize: 12 };
+      const cellStyle = {
+        padding: '6px 8px',
+        borderBottom: '1px solid var(--dsw-alias-border-l2, #333)',
+        color: 'var(--dsw-alias-label-primary, #eee)',
+        fontSize: 12,
+        textAlign: 'left',
+        verticalAlign: 'middle',
+      };
+      const headerStyle = { ...cellStyle, color: 'var(--dsw-alias-label-secondary, #aaa)', fontWeight: 500 };
+
+      let attemptsText = '';
+      if (data) {
+        const cfg = data.config;
+        attemptsText = cfg.maxAttempts === 0 ? `${cfg.effectiveMaxAttempts} (${t('statusAuto')})` : String(cfg.maxAttempts);
+      }
+
+      return h('div', {
+        style: {
+          marginTop: 20,
+          paddingTop: 16,
+          borderTop: '1px solid var(--dsw-alias-border-l2, #333)',
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 6 } },
+          h('div', null,
+            h('div', { style: { color: 'var(--dsw-alias-label-primary, #eee)', fontSize: 14, fontWeight: 600 } }, t('statusTitle')),
+            h('div', { style: { ...labelStyle, marginTop: 2 } }, t('statusSubtitle')),
+          ),
+          h('button', {
+            type: 'button',
+            onClick: load,
+            disabled: loading,
+            style: {
+              padding: '4px 10px',
+              borderRadius: 6,
+              border: '1px solid var(--dsw-alias-border-l3, #555)',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-primary, #eee)',
+              fontSize: 12,
+              cursor: loading ? 'default' : 'pointer',
+              opacity: loading ? 0.6 : 1,
+              flexShrink: 0,
+            },
+          }, loading ? t('statusRefreshing') : t('statusRefresh')),
+        ),
+        error ? h('div', { style: { color: toneColor('danger'), fontSize: 12, margin: '6px 0' } }, `${t('statusError')}${error}`) : null,
+        !data && loading ? h('div', { style: { ...labelStyle, padding: '12px 0' } }, t('statusLoading')) : null,
+        data ? h(React.Fragment, null,
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px 16px', margin: '8px 0 10px', ...labelStyle } },
+            h('span', null, `${t('statusPool')}: ${data.config.count}`),
+            h('span', null, `${t('statusMaxAttempts')}: ${attemptsText}`),
+            h('span', null, `${t('statusCursor')}: ${data.cursor}`),
+            h('span', null, `${t('statusLogFile')}: ${data.config.logFile}`),
+            h('span', null, `${t('statusUpdated')}: ${formatTime(data.updatedAt)}`),
+          ),
+          data.users.length === 0
+            ? h('div', { style: { ...labelStyle, padding: '12px 0' } }, t('statusEmpty'))
+            : h('div', { style: { overflowX: 'auto' } },
+              h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
+                h('thead', null,
+                  h('tr', null,
+                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt'].map(key =>
+                      h('th', { key, style: headerStyle }, t(key))),
+                  ),
+                ),
+                h('tbody', null,
+                  data.users.map((user) => {
+                    const statusInfo = describeUser(user, t);
+                    return h('tr', { key: user.name, style: { opacity: user.active ? 1 : 0.55 } },
+                      h('td', { style: { ...cellStyle, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } },
+                        user.name,
+                        user.active ? null : ` (${t('stateInactive')})`,
+                      ),
+                      h('td', { style: { ...cellStyle, color: toneColor(statusInfo.tone), fontWeight: 500 } }, statusInfo.text),
+                      h('td', { style: { ...cellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.requests ?? 0)),
+                      h('td', { style: { ...cellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.consecutive429 ?? 0)),
+                      h('td', { style: cellStyle, title: user.lastUsedAt || '' }, formatTime(user.lastUsedAt)),
+                      h('td', { style: cellStyle, title: user.last429ResetAt ? new Date(user.last429ResetAt).toISOString() : '' },
+                        user.last429ResetAt ? formatTime(user.last429ResetAt) : '—'),
+                    );
+                  }),
+                ),
+              ),
+            ),
+        ) : null,
+      );
+    }
 
     function KadoSafetySettings(props) {
       const { t } = props;
@@ -107,7 +304,7 @@ window.__ModuleLoader__.load({
         { name: 'logFile', label: 'logFileLabel', hint: 'logFileHint', invalid: 'invalidValue' },
       ];
       const disabled = !state.writable || state.saving;
-      return h(SettingsForm, { labels, state, onSave: props.save, onDiscard: props.discard },
+      const form = h(SettingsForm, { labels, state, onSave: props.save, onDiscard: props.discard },
         ...fields.map(def => h(SettingsValueField, {
           key: def.name,
           id: `plugin-config-kado-safety-${def.name}`,
@@ -122,6 +319,7 @@ window.__ModuleLoader__.load({
           onEdit: text => props.edit(def.name, text),
           onReset: () => props.resetField(def.name),
         })));
+      return h(React.Fragment, null, form, h(UserStatusSection, { t }));
     }
 
     function apply(ctx) {
@@ -130,8 +328,8 @@ window.__ModuleLoader__.load({
       const scope = ctx.configForms.get(SETTINGS_NS);
       const model = new SettingsFormModel(scope, [
         hostsField,
-        positiveIntField('count'),
-        positiveIntField('maxAttempts'),
+        intField('count', 1),
+        intField('maxAttempts', 0),
         settingsTextField('field'),
         settingsTextField('logFile'),
       ]);

@@ -6,7 +6,7 @@
 
 - 轮询注入：按 `count` 维护虚拟用户池，自动补齐并轮流使用前 n 个 `usr_xxxxxxxx`
 - 429 避让：解析 429 响应里的 `Resets at` 或 `Retry-After` 得到重置时间，未到重置时间的用户跳过；全员跳过时只尝试一次即提前结束
-- 错误自动切换：仅 429、408、5xx 与网络异常会换下一个用户重发，最多尝试 `maxAttempts` 次（含首次）；其余 4xx 直接记日志并返回
+- 错误自动切换：仅 429、408、5xx 与网络异常会换下一个用户重发，最多尝试 `maxAttempts` 次（含首次，默认 0 表示自动管理：`ceil(count / 2)`）；其余 4xx 直接记日志并返回
 - 轮询游标：`cursor` 随用户池持久化到状态文件，重启后从上次位置继续；429 结果立即落盘，其余结果在请求收尾时统一写一次
 - 错误说明：最终失败时在官方错误原文前附加 `[kado-safety] ...` 运行说明（尝试次数、各用户结果、停止原因、是否全员 429、重置时间）；覆盖 JSON、纯文本、空错误体与网络异常抛错，JSON content-type 下空或非法错误体会包成合法 JSON 外壳，AbortError 不重试
 - 用量日志：每次尝试记录时间、模型、用户、状态、耗时与 token 用量（JSONL）
@@ -37,11 +37,11 @@
 | --- | --- | --- | --- |
 | `hosts` | string[] | `["api.kado.so"]` | 匹配的主机名（精确匹配或子域匹配） |
 | `count` | number | `5` | 虚拟用户数量；不足自动随机补齐，多出的保留但不参与轮询 |
-| `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次） |
+| `maxAttempts` | number | `0` | 单次请求最多尝试次数（含首次）；`0` 表示自动管理，按虚拟用户数量 / 2 向上取整 |
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径，相对路径基于进程工作目录 |
 
-以上 5 项均标记为 `volatile()`，可在插件设置页热更新：`hosts` 逗号分隔；`count` / `maxAttempts` 需为 ≥1 的整数；修改 `logFile` 会自动切换日志文件并重新加载同目录的 `kado-users.json`。
+以上 5 项均标记为 `volatile()`，可在插件设置页热更新：`hosts` 逗号分隔；`count` 需为 ≥1 的整数；`maxAttempts` 需为 ≥0 的整数（0 表示自动：`ceil(count / 2)`）；修改 `logFile` 会自动切换日志文件并重新加载同目录的 `kado-users.json`。设置页下方还会展示当前本地记录的用户状态（每 5 秒自动刷新）。
 
 示例：
 
@@ -52,7 +52,7 @@
     hosts:
       - api.kado.so
     count: 5
-    maxAttempts: 3
+    maxAttempts: 0
     field: safety_identifier
     logFile: ./kado-requests.log
 ```

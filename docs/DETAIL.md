@@ -22,8 +22,8 @@ config 只配一个数量参数 `count`：
 ## 错误自动切换
 
 响应 429、408、5xx 以及网络异常时，先记日志（含错误体摘要与解析到的
-`error.code`），再换下一个用户重发，最多尝试 `maxAttempts` 次（默认 3，含
-首次）。`workspace_daily_user_limit` 等 429 仍会换用户重试（其他已入槽用户
+`error.code`），再换下一个用户重发，最多尝试 `maxAttempts` 次（含首次；默认
+0 表示自动管理，按虚拟用户数量 / 2 向上取整）。`workspace_daily_user_limit` 等 429 仍会换用户重试（其他已入槽用户
 可能可用）；若所有用户当日都已 429，则在本次尝试后提前结束，不再连发。
 最终错误响应会在官方错误原文（JSON 的 `error.message`，兼容 `message` /
 `detail` 字段、纯文本与空错误体）前附加插件运行说明，例如 `[kado-safety]
@@ -55,14 +55,16 @@ OpenAI SDK client 并取当时的全局 fetch，因此所有发往匹配主机�
 | --- | --- | --- | --- |
 | `hosts` | string[] | `["api.kado.so"]` | 匹配的主机名（精确匹配或子域匹配） |
 | `count` | number | `5` | 虚拟用户数量；不足自动随机补齐 |
-| `maxAttempts` | number | `3` | 单次请求最多尝试次数（含首次），错误时换用户重发，用尽返回最后错误响应 |
+| `maxAttempts` | number | `0` | 单次请求最多尝试次数（含首次）；`0` 表示自动管理，按虚拟用户数量 / 2 向上取整（`ceil(count / 2)`） |
 | `field` | string | `"safety_identifier"` | 注入的请求体字段名 |
 | `logFile` | string | `"./kado-requests.log"` | JSONL 日志路径（相对路径基于进程工作目录） |
 
 以上字段均为 `volatile()`，可在 DSH 的 设置 → 插件 → Kado 安全标识注入 → 设置
 页编辑并保存（`client.js` 注册 `plugins.bundle.config` 表单，持久化到 profile
 patch），修改后热生效。修改 `logFile` 时插件会先将旧状态保存到旧路径，再切换
-日志并重新加载新目录的 `kado-users.json`。
+日志并重新加载新目录的 `kado-users.json`。设置表单下方会展示当前本地记录的
+用户状态（Host 通过只读路由 `GET /kado-safety/users` 返回快照，需已认证，页面
+每 5 秒刷新）。
 
 ## 状态文件（kado-users.json）
 
