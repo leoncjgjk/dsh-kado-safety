@@ -23,11 +23,16 @@ config 只配一个数量参数 `count`：
 `error.code`），再换下一个用户重发，最多尝试 `maxAttempts` 次（默认 3，含
 首次）。`workspace_daily_user_limit` 等 429 仍会换用户重试（其他已入槽用户
 可能可用）；若所有用户当日都已 429，则在本次尝试后提前结束，不再连发。
-最终错误响应会在官方错误原文（JSON 的 `error.message`）前附加插件运行说明，
-例如 `[kado-safety] 本次请求经插件转发，共尝试 2 次：usr_a → 429
-(workspace_daily_user_limit)；usr_b → 429 (workspace_daily_user_limit)。用户池
-5 个用户当日均已 429（配额耗尽），重置时间 ...，已提前结束重试。上游原文：`。
+最终错误响应会在官方错误原文（JSON 的 `error.message`，兼容 `message` /
+`detail` 字段、纯文本与空错误体）前附加插件运行说明，例如 `[kado-safety]
+本次请求经插件转发，共尝试 2 次：usr_a → 429 (workspace_daily_user_limit)；
+usr_b → 429 (workspace_daily_user_limit)。用户池 5 个用户当日均已 429
+（配额耗尽）；相关 429 重置时间 ...，已提前结束重试。上游原文：`。说明中
+会标明停止原因：`all_skipped`（全员 429）、`max_attempts`（用尽尝试次数）、
+`non_retryable`（不可重试状态码）或 `aborted`（调用方取消）。网络异常最终
+抛出时同样在异常 message 前附加说明（带 `上游异常：`），AbortError 不再重试。
 其余 4xx（请求参数、鉴权等错误）不重试，直接记日志并返回（同样带说明）。
+SSE 响应已开始传输后无法改写响应体，流中断只记日志与状态。
 
 状态字段：`lastStatus` 只记录 HTTP 数字状态；网络异常、流中断、被取消等非
 HTTP 结果记入 `lastOutcome`（`"error"` / `"canceled"`）。SSE 流被上游中断

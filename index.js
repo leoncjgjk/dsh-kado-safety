@@ -224,14 +224,22 @@ export async function apply(ctx, config = {}) {
     return { inputTokens, outputTokens, totalTokens };
   };
 
-  /** 在最终错误体原文前附加插件运行说明（保持 JSON 错误结构）。 */
-  const annotateError = (text, attempts, { allSkipped = false, resetAt = 0 } = {}) => {
+  /** 生成错误说明前缀；reason 说明为什么停止重试。 */
+  const buildSummary = (attempts, { reason = null, resetAt = 0 } = {}) => {
     const parts = attempts.map((a) => `${a.user} → ${a.status}${a.code ? ` (${a.code})` : ''}`);
     let summary = `[kado-safety] 本次请求经插件转发，共尝试 ${attempts.length} 次：${parts.join('；')}`;
-    if (allSkipped) summary += `。用户池 ${count} 个用户当日均已 429（配额耗尽）`;
-    if (resetAt) summary += `，重置时间 ${new Date(resetAt).toISOString()}`;
-    if (allSkipped) summary += '，已提前结束重试';
-    summary += '。上游原文：';
+    if (reason === 'all_skipped') summary += `。用户池 ${count} 个用户当日均已 429（配额耗尽）`;
+    else if (reason === 'max_attempts') summary += `。已达最大尝试次数（maxAttempts=${maxAttempts}）`;
+    else if (reason === 'non_retryable') summary += '。该状态码不可重试（仅 429/408/5xx 与网络异常会换用户重试）';
+    else if (reason === 'aborted') summary += '。请求已被调用方取消，停止重试';
+    if (resetAt) summary += `；相关 429 重置时间 ${new Date(resetAt).toISOString()}`;
+    if (reason === 'all_skipped') summary += '，已提前结束重试';
+    return summary;
+  };
+
+  /** 在最终 HTTP 错误体原文前附加插件运行说明（保持 JSON 错误结构）。 */
+  const annotateError = (text, attempts, opts = {}) => {
+    const summary = `${buildSummary(attempts, opts)}。上游原文：`;
     try {
       const obj = JSON.parse(text);
       const target = obj?.error && typeof obj.error === 'object' ? obj.error : null;
@@ -239,12 +247,36 @@ export async function apply(ctx, config = {}) {
         target.message = `${summary}${target.message}`;
         return JSON.stringify(obj);
       }
+      if (typeof obj?.error === 'string') {
+        obj.error = `${summary}${obj.error}`;
+        return JSON.stringify(obj);
+      }
       if (obj && typeof obj === 'object' && typeof obj.message === 'string') {
         obj.message = `${summary}${obj.message}`;
         return JSON.stringify(obj);
       }
+      if (obj && typeof obj === 'object' && typeof obj.detail === 'string') {
+        obj.detail = `${summary}${obj.detail}`;
+        return JSON.stringify(obj);
+      }
     } catch { /* 非 JSON 原文直接加前缀 */ }
     return `${summary}${text}`;
+  };
+
+  /** 网络等异常抛错时，在异常原文前附加插件运行说明。 */
+  const annotateThrown = (error, attempts, opts = {}) => {
+    const original = String(error?.message ?? error);
+    const message = `${buildSummary(attempts, opts)}。上游异常：${original}`;
+    if (error && typeof error === 'object') {
+      try {
+        error.message = message;
+        return error;
+      } catch { /* message 只读时新建错误保留原 name/cause */ }
+      const wrapped = new Error(message, { cause: error });
+      if (error.name) wrapped.name = error.name;
+      return wrapped;
+    }
+    return new Error(message);
   };
 
   const original = globalThis.fetch;
@@ -296,11 +328,14 @@ export async function apply(ctx, config = {}) {
       try {
         resp = await original(input, callInit);
       } catch (error) {
-        // 网络异常：记日志后换用户重试
-        markUser(user, null, { outcome: 'error' });
-        attempts.push({ user: user.name, status: 'error' });
-        record({ time, model, user: user.name, attempt: attemptNo, status: 'error', durationMs: Date.now() - startedAt, error: String(error?.message ?? error) });
-        if (attemptNo >= maxAttempts) throw error;
+        // 网络异常：记日志后换用户重试；调用方主动取消时不再重试
+        const aborted = error?.name === 'AbortError' || baseInit?.signal?.aborted === true;
+        const status = aborted ? 'aborted' : 'error';
+        markUser(user, null, { outcome: status });
+        attempts.push({ user: user.name, status });
+        record({ time, model, user: user.name, attempt: attemptNo, status, durationMs: Date.now() - startedAt, error: String(error?.message ?? error) });
+        if (aborted) throw annotateThrown(error, attempts, { reason: 'aborted' });
+        if (attemptNo >= maxAttempts) throw annotateThrown(error, attempts, { reason: 'max_attempts' });
         user = pickUser().user;
         callInit = makeInit(user);
         continue;
@@ -324,18 +359,23 @@ export async function apply(ctx, config = {}) {
           error: text.slice(0, ERROR_BODY_MAX),
         });
         const retryable = resp.status === 429 || resp.status === 408 || resp.status >= 500;
-        let allSkipped = false;
-        if (retryable && attemptNo < maxAttempts) {
+        let reason;
+        if (!retryable) {
+          reason = 'non_retryable';
+        } else if (attemptNo >= maxAttempts) {
+          reason = 'max_attempts';
+        } else {
           const next = pickUser();
-          if (!(next.exhausted && resp.status === 429)) {
+          if (next.exhausted && resp.status === 429) {
+            reason = 'all_skipped';
+          } else {
             user = next.user;
             callInit = makeInit(user);
             continue;
           }
-          allSkipped = true;
         }
         const reset = Math.max(0, ...attempts.map((a) => a.resetAt || 0));
-        const body = annotateError(text, attempts, { allSkipped, resetAt: reset });
+        const body = annotateError(text, attempts, { reason, resetAt: reset });
         return new Response(body, { status: resp.status, statusText: resp.statusText, headers: sanitizeHeaders(resp.headers) });
       }
 
