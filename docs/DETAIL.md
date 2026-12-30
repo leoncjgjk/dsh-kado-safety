@@ -15,7 +15,9 @@ config 只配一个数量参数 `count`：
 - 请求前检查状态：429 且未到重置时间的用户跳过，轮到它时改用下一个；重置
   时间优先从 429 响应体 `Resets at <ISO>` 或 `Retry-After` 头解析，解析不到
   则回退到下一个 UTC 0 点；全员都被跳过时仍用轮询位用户尝试一次，但 429 后
-  不再继续重试。
+  不再继续重试；
+- 轮询游标 `cursor` 与用户池一起持久化，重启后从上次位置继续；状态在请求
+  收尾（成功、失败、流结束或取消）时统一写一次，不在每次尝试时同步落盘。
 
 ## 错误自动切换
 
@@ -27,8 +29,10 @@ config 只配一个数量参数 `count`：
 `detail` 字段、纯文本与空错误体）前附加插件运行说明，例如 `[kado-safety]
 本次请求经插件转发，共尝试 2 次：usr_a → 429 (workspace_daily_user_limit)；
 usr_b → 429 (workspace_daily_user_limit)。用户池 5 个用户当日均已 429
-（配额耗尽）；相关 429 重置时间 ...，已提前结束重试。上游原文：`。说明中
-会标明停止原因：`all_skipped`（全员 429）、`max_attempts`（用尽尝试次数）、
+（配额耗尽）；相关 429 重置时间 ...，已提前结束重试。上游原文：`。原始
+content-type 为 JSON 但错误体为空或无法解析时，会包成合法 JSON
+`{"error":{"message":"...","type":"upstream_error"}}` 返回。说明中会标明停止
+原因：`all_skipped`（全员 429）、`max_attempts`（用尽尝试次数）、
 `non_retryable`（不可重试状态码）或 `aborted`（调用方取消）。网络异常最终
 抛出时同样在异常 message 前附加说明（带 `上游异常：`），AbortError 不再重试。
 其余 4xx（请求参数、鉴权等错误）不重试，直接记日志并返回（同样带说明）。
@@ -63,7 +67,8 @@ OpenAI SDK client 并取当时的全局 fetch，因此所有发往匹配主机�
     { "name": "usr_9f81c2a0", "lastStatus": 200, "lastOutcome": null,
       "last429At": 0, "last429ResetAt": 0, "consecutive429": 0, "requests": 5,
       "lastUsedAt": "2026-01-01T12:00:00.000Z" }
-  ]
+  ],
+  "cursor": 1
 }
 ```
 

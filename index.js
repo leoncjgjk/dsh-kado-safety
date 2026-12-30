@@ -103,8 +103,9 @@ export async function apply(ctx, config = {}) {
   const logFile = config.logFile || './kado-requests.log';
   const stateFile = join(dirname(logFile), 'kado-users.json');
 
-  // 加载用户池与状态（信息记录在用户名后面）
+  // 加载用户池与状态（信息记录在用户名后面，cursor 一起持久化）
   let pool = [];
+  let cursor = 0;
   try {
     if (existsSync(stateFile)) {
       const parsed = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -121,6 +122,7 @@ export async function apply(ctx, config = {}) {
             return state;
           });
       }
+      if (Number.isInteger(parsed?.cursor) && parsed.cursor >= 0) cursor = parsed.cursor;
     }
   } catch (error) {
     ctx.logger.warn('kado-safety: state file unreadable, regenerating: %s', error);
@@ -129,7 +131,7 @@ export async function apply(ctx, config = {}) {
   const saveState = () => {
     try {
       mkdirSync(dirname(stateFile), { recursive: true });
-      writeFileSync(stateFile, `${JSON.stringify({ users: pool }, null, 2)}\n`, 'utf8');
+      writeFileSync(stateFile, `${JSON.stringify({ users: pool, cursor }, null, 2)}\n`, 'utf8');
     } catch (error) {
       ctx.logger.warn('kado-safety: state write failed: %s', error);
     }
@@ -145,7 +147,6 @@ export async function apply(ctx, config = {}) {
     if (added) saveState();
   };
 
-  let cursor = 0;
   /** 429 且未到重置时间的用户跳过。 */
   const isSkipped = (u, now) => {
     if (u.lastStatus !== 429) return false;
@@ -169,7 +170,7 @@ export async function apply(ctx, config = {}) {
     return { user: u, exhausted: true };
   };
 
-  /** 把结果记到用户名后面并持久化；lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。 */
+  /** 把结果记到用户名后面；lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。状态延后由请求收尾统一落盘。 */
   const markUser = (user, status, { outcome = null, resetAt = 0 } = {}) => {
     const now = Date.now();
     if (typeof status === 'number') user.lastStatus = status;
@@ -183,7 +184,6 @@ export async function apply(ctx, config = {}) {
     } else {
       user.consecutive429 = 0;
     }
-    saveState();
   };
 
   const isKado = (url) => {
@@ -239,7 +239,9 @@ export async function apply(ctx, config = {}) {
 
   /** 在最终 HTTP 错误体原文前附加插件运行说明（保持 JSON 错误结构）。 */
   const annotateError = (text, attempts, opts = {}) => {
+    const { contentType = '' } = opts;
     const summary = `${buildSummary(attempts, opts)}。上游原文：`;
+    const jsonFallback = () => JSON.stringify({ error: { message: `${summary}${text}`, type: 'upstream_error' } });
     try {
       const obj = JSON.parse(text);
       const target = obj?.error && typeof obj.error === 'object' ? obj.error : null;
@@ -259,7 +261,8 @@ export async function apply(ctx, config = {}) {
         obj.detail = `${summary}${obj.detail}`;
         return JSON.stringify(obj);
       }
-    } catch { /* 非 JSON 原文直接加前缀 */ }
+    } catch { /* 空体或非 JSON 原文走兜底 */ }
+    if (/json/i.test(contentType)) return jsonFallback();
     return `${summary}${text}`;
   };
 
@@ -334,8 +337,14 @@ export async function apply(ctx, config = {}) {
         markUser(user, null, { outcome: status });
         attempts.push({ user: user.name, status });
         record({ time, model, user: user.name, attempt: attemptNo, status, durationMs: Date.now() - startedAt, error: String(error?.message ?? error) });
-        if (aborted) throw annotateThrown(error, attempts, { reason: 'aborted' });
-        if (attemptNo >= maxAttempts) throw annotateThrown(error, attempts, { reason: 'max_attempts' });
+        if (aborted) {
+          saveState();
+          throw annotateThrown(error, attempts, { reason: 'aborted' });
+        }
+        if (attemptNo >= maxAttempts) {
+          saveState();
+          throw annotateThrown(error, attempts, { reason: 'max_attempts' });
+        }
         user = pickUser().user;
         callInit = makeInit(user);
         continue;
@@ -375,7 +384,12 @@ export async function apply(ctx, config = {}) {
           }
         }
         const reset = Math.max(0, ...attempts.map((a) => a.resetAt || 0));
-        const body = annotateError(text, attempts, { reason, resetAt: reset });
+        const body = annotateError(text, attempts, {
+          reason,
+          resetAt: reset,
+          contentType: resp.headers.get('content-type') || '',
+        });
+        saveState();
         return new Response(body, { status: resp.status, statusText: resp.statusText, headers: sanitizeHeaders(resp.headers) });
       }
 
@@ -384,6 +398,7 @@ export async function apply(ctx, config = {}) {
         const status = extra.status ?? resp.status;
         const outcome = typeof extra.status === 'string' ? extra.status : null;
         markUser(user, resp.status, { outcome });
+        saveState();
         record({
           time,
           model,
