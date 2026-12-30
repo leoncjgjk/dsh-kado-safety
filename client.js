@@ -97,9 +97,20 @@ window.__ModuleLoader__.load({
         colRequests: '请求数',
         colConsecutive429: '连续 429',
         colLastUsed: '上次使用',
-        colResetAt: '429 重置时间',
         colTodayTokens: '当日 Token',
         colTodayTokensHint: '估算值：汇总当日（UTC）请求日志中的 totalTokens',
+        statusTooltipUnused: '该用户尚未使用过。',
+        statusTooltipSkipped: 'HTTP 429：当日配额已耗尽或仍在冷却中，重置时间前会自动跳过该用户。重置时间：{time}',
+        statusTooltipOk: '最近一次请求成功（HTTP {status}）。',
+        statusTooltipOkCanceled: '最近一次请求成功（HTTP {status}），但响应流被调用方取消。',
+        statusTooltipOkAborted: '最近一次请求成功（HTTP {status}），但请求被调用方中止。',
+        statusTooltipOkError: '最近一次请求收到 HTTP {status}，但后续流处理发生异常。',
+        statusTooltip429Ready: '最近一次请求返回 HTTP 429（配额受限）；已过重置时间，下次轮询可再次使用。重置时间：{time}',
+        statusTooltipHttp: '最近一次请求返回 HTTP {status}。',
+        statusTooltipHttpOutcome: '最近一次请求返回 HTTP {status}，结果：{outcome}。',
+        statusTooltipOutcomeError: '最近一次请求未获得 HTTP 响应：网络异常。',
+        statusTooltipOutcomeCanceled: '最近一次请求未获得 HTTP 响应：请求被取消。',
+        statusTooltipOutcomeAborted: '最近一次请求未获得 HTTP 响应：请求被中止。',
         stateUnused: '未使用',
         stateSkipped: '429 跳过中',
         stateInactive: '池外',
@@ -170,9 +181,20 @@ window.__ModuleLoader__.load({
         colRequests: 'Requests',
         colConsecutive429: 'Consecutive 429',
         colLastUsed: 'Last used',
-        colResetAt: '429 reset time',
         colTodayTokens: 'Today tokens',
         colTodayTokensHint: 'Estimate: sum of totalTokens in today\'s (UTC) request log',
+        statusTooltipUnused: 'This user has not been used yet.',
+        statusTooltipSkipped: 'HTTP 429: daily allowance is exhausted or still cooling down; this user is skipped until the reset time. Reset time: {time}',
+        statusTooltipOk: 'Last request succeeded (HTTP {status}).',
+        statusTooltipOkCanceled: 'Last request succeeded (HTTP {status}), but the response stream was canceled by the caller.',
+        statusTooltipOkAborted: 'Last request succeeded (HTTP {status}), but the request was aborted by the caller.',
+        statusTooltipOkError: 'Last request received HTTP {status}, but later stream processing failed.',
+        statusTooltip429Ready: 'Last request returned HTTP 429 (rate limited); the reset time has passed, so the user can be used again on the next rotation. Reset time: {time}',
+        statusTooltipHttp: 'Last request returned HTTP {status}.',
+        statusTooltipHttpOutcome: 'Last request returned HTTP {status}; result: {outcome}.',
+        statusTooltipOutcomeError: 'Last request received no HTTP response: network error.',
+        statusTooltipOutcomeCanceled: 'Last request received no HTTP response: request canceled.',
+        statusTooltipOutcomeAborted: 'Last request received no HTTP response: request aborted.',
         stateUnused: 'Unused',
         stateSkipped: '429 skipped',
         stateInactive: 'Out of pool',
@@ -220,22 +242,49 @@ window.__ModuleLoader__.load({
     }
 
     function describeUser(user, t) {
-      if (user.skipped) return { text: t('stateSkipped'), tone: 'warn' };
+      if (user.skipped) {
+        return {
+          text: t('stateSkipped'),
+          tone: 'warn',
+          tooltip: formatText(t, 'statusTooltipSkipped', { time: formatTime(user.skipUntil || user.last429ResetAt) }),
+        };
+      }
       const outcomeMap = {
         error: t('outcomeError'),
         canceled: t('outcomeCanceled'),
         aborted: t('outcomeAborted'),
       };
       const status = typeof user.lastStatus === 'number' ? user.lastStatus : 0;
+      const outcomeText = user.lastOutcome && outcomeMap[user.lastOutcome] ? outcomeMap[user.lastOutcome] : '';
       const parts = [];
       if (status > 0) parts.push(String(status));
-      if (user.lastOutcome && outcomeMap[user.lastOutcome]) parts.push(outcomeMap[user.lastOutcome]);
-      if (parts.length === 0) return { text: t('stateUnused'), tone: 'muted' };
+      if (outcomeText) parts.push(outcomeText);
+      if (parts.length === 0) {
+        return { text: t('stateUnused'), tone: 'muted', tooltip: t('statusTooltipUnused') };
+      }
       let tone = 'muted';
       if (status >= 400 || (status === 0 && user.lastOutcome === 'error')) tone = 'danger';
       else if (status >= 200 && status < 300) tone = 'ok';
       else if (status === 0 && user.lastOutcome) tone = 'warn';
-      return { text: parts.join(' · '), tone };
+      let tooltip;
+      if (status === 0) {
+        if (user.lastOutcome === 'error') tooltip = t('statusTooltipOutcomeError');
+        else if (user.lastOutcome === 'canceled') tooltip = t('statusTooltipOutcomeCanceled');
+        else if (user.lastOutcome === 'aborted') tooltip = t('statusTooltipOutcomeAborted');
+        else tooltip = t('statusTooltipUnused');
+      } else if (status === 429) {
+        tooltip = formatText(t, 'statusTooltip429Ready', { time: formatTime(user.skipUntil || user.last429ResetAt) });
+      } else if (status >= 200 && status < 300) {
+        if (user.lastOutcome === 'canceled') tooltip = formatText(t, 'statusTooltipOkCanceled', { status });
+        else if (user.lastOutcome === 'aborted') tooltip = formatText(t, 'statusTooltipOkAborted', { status });
+        else if (user.lastOutcome === 'error') tooltip = formatText(t, 'statusTooltipOkError', { status });
+        else tooltip = formatText(t, 'statusTooltipOk', { status });
+      } else if (outcomeText) {
+        tooltip = formatText(t, 'statusTooltipHttpOutcome', { status, outcome: outcomeText });
+      } else {
+        tooltip = formatText(t, 'statusTooltipHttp', { status });
+      }
+      return { text: parts.join(' · '), tone, tooltip };
     }
 
     function toneColor(tone) {
@@ -414,7 +463,7 @@ window.__ModuleLoader__.load({
               h('table', { style: { width: '100%', borderCollapse: 'collapse' } },
                 h('thead', null,
                   h('tr', null,
-                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colResetAt', 'colTodayTokens'].map((key, index) =>
+                    ['colUser', 'colState', 'colRequests', 'colConsecutive429', 'colLastUsed', 'colTodayTokens'].map((key, index) =>
                       h('th', {
                         key,
                         title: key === 'colTodayTokens' ? t('colTodayTokensHint') : undefined,
@@ -441,12 +490,13 @@ window.__ModuleLoader__.load({
                         user.name,
                         user.active ? null : ` (${t('stateInactive')})`,
                       ),
-                      h('td', { style: { ...rowCellStyle, color: toneColor(statusInfo.tone), fontWeight: isCursor ? 700 : 500 } }, statusInfo.text),
+                      h('td', {
+                        style: { ...rowCellStyle, color: toneColor(statusInfo.tone), fontWeight: isCursor ? 700 : 500, cursor: 'help' },
+                        title: statusInfo.tooltip,
+                      }, statusInfo.text),
                       h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.requests ?? 0)),
                       h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } }, String(user.consecutive429 ?? 0)),
                       h('td', { style: { ...rowCellStyle, title: user.lastUsedAt || '' } }, formatTime(user.lastUsedAt)),
-                      h('td', { style: { ...rowCellStyle, title: user.last429ResetAt ? new Date(user.last429ResetAt).toISOString() : '' } },
-                        user.last429ResetAt ? formatTime(user.last429ResetAt) : '—'),
                       h('td', { style: { ...rowCellStyle, fontVariantNumeric: 'tabular-nums' } },
                         Number(user.todayTokens || 0).toLocaleString()),
                     );

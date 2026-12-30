@@ -271,6 +271,9 @@ export async function apply(ctx, config = {}) {
         lastOutcome: u.lastOutcome,
         last429At: u.last429At,
         last429ResetAt: u.last429ResetAt,
+        skipUntil: u.lastStatus === 429
+          ? (u.last429ResetAt || (u.last429At ? utcDayStart(u.last429At) + DAY_MS : 0))
+          : 0,
         consecutive429: u.consecutive429,
         requests: u.requests,
         lastUsedAt: u.lastUsedAt,
