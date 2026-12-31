@@ -1,5 +1,7 @@
 # Kado Safety Identifier
 
+[![npm](https://img.shields.io/npm/v/dsh-kado-safety?label=npm&color=CB3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-kado-safety)
+
 一个 DSH（DeepSeek Harness）插件：拦截发往 kado 端点（默认 `api.kado.so`）的 LLM 请求，自动为请求体注入轮询的 `safety_identifier`，在 429/408/5xx 或网络异常时换用户重试，并把每次尝试的时间与 token 用量追加到日志文件。
 
 ## 功能
