@@ -18,7 +18,7 @@
  * 这里：JSON 请求体被补上轮询用户，响应流被观测以提取 usage 与耗时。
  * 插件卸载时恢复原 fetch。
  *
- * @module @local/kado-safety
+ * @module dsh-kado-safety
  */
 import z from '@deepseek-ai/schemastery';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -32,6 +32,8 @@ export const Config = z.object({
   count: z.number().step(1).min(1).default(5).volatile(),
   /** 单次请求最多尝试次数（含首次）；0 表示自动管理（按虚拟用户数量 / 2 向上取整）。 */
   maxAttempts: z.number().step(1).min(0).default(0).volatile(),
+  /** 轮询游标移动方式：failure=当前用户请求失败才移动（默认）；request=每次请求后自动移动。 */
+  rotateMode: z.string().default('failure').volatile(),
   /** 注入的请求体字段名。默认 safety_identifier。 */
   field: z.string().default('safety_identifier').volatile(),
   /** 请求日志（JSONL）输出路径，相对路径基于进程工作目录；用户状态文件存于同目录 kado-users.json。 */
@@ -42,6 +44,7 @@ const DEFAULT_HOSTS = ['api.kado.so'];
 const DEFAULT_COUNT = 5;
 /** 0 表示自动：ceil(虚拟用户数量 / 2)。 */
 const DEFAULT_MAX_ATTEMPTS = 0;
+const DEFAULT_ROTATE_MODE = 'failure';
 /** 最近报 429 的用户跳过冷却期（毫秒）；跨日重置前保留兜底冷却。 */
 const COOLDOWN_MS = 30_000;
 const DAY_MS = 86_400_000;
@@ -121,6 +124,7 @@ export async function apply(ctx, config = {}) {
     if (configured === 0) return Math.max(1, Math.ceil(currentCount() / 2));
     return configured;
   };
+  const currentRotateMode = () => (read(config.rotateMode, DEFAULT_ROTATE_MODE) === 'request' ? 'request' : 'failure');
   const currentField = () => String(read(config.field, 'safety_identifier') || 'safety_identifier');
   const currentLogFile = () => String(read(config.logFile, './kado-requests.log') || './kado-requests.log');
   let logFile = currentLogFile();
@@ -385,8 +389,9 @@ export async function apply(ctx, config = {}) {
     }), 'kado-safety: restore backup endpoint');
   };
 
-  /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。 */
-  const pickUser = () => {
+  /** 轮流使用前 n 个；跳过跳过中的用户；全员跳过时返回 exhausted 标记并回退轮询位。
+   * advance=false 时游标停留在选中用户上（failure 模式：失败时才由 advanceCursor 前移）。 */
+  const pickUser = ({ advance = true } = {}) => {
     ensurePool();
     const active = pool.slice(0, currentCount());
     const now = Date.now();
@@ -394,13 +399,27 @@ export async function apply(ctx, config = {}) {
       const idx = (cursor + i) % active.length;
       const u = active[idx];
       if (isSkipped(u, now)) continue;
-      cursor = (idx + 1) % active.length;
+      cursor = advance ? (idx + 1) % active.length : idx;
       return { user: u, exhausted: false };
     }
     const u = active[cursor % active.length];
-    cursor = (cursor + 1) % active.length;
+    cursor = advance ? (cursor + 1) % active.length : cursor % active.length;
     return { user: u, exhausted: true };
   };
+
+  /** failure 模式下把游标前移一位（request 模式选取时已前移，无需处理）。 */
+  const advanceCursor = () => {
+    if (currentRotateMode() !== 'failure') return;
+    ensurePool();
+    const activeLen = pool.slice(0, currentCount()).length;
+    if (activeLen) cursor = (cursor + 1) % activeLen;
+  };
+
+  /** 首个用户：request 模式选取即前移；failure 模式停留当前游标。 */
+  const pickInitial = () => (currentRotateMode() === 'request' ? pickUser() : pickUser({ advance: false }));
+
+  /** 失败后的重试选取：failure 模式游标已由 advanceCursor 前移，选取不再前移。 */
+  const pickForRetry = () => (currentRotateMode() === 'request' ? pickUser() : pickUser({ advance: false }));
 
   /** 把结果记到用户名后面；429 立即落盘，其余结果由请求收尾统一落盘。lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。 */
   const markUser = (user, status, { outcome = null, resetAt = 0 } = {}) => {
@@ -556,7 +575,7 @@ export async function apply(ctx, config = {}) {
       : baseInit);
 
     const attempts = [];
-    let user = pickUser().user;
+    let user = pickInitial().user;
     let callInit = makeInit(user);
     let attemptNo = 0;
 
@@ -576,11 +595,12 @@ export async function apply(ctx, config = {}) {
           saveState();
           throw annotateThrown(error, attempts, { reason: 'aborted' });
         }
+        advanceCursor();
         if (attemptNo >= maxAttempts) {
           saveState();
           throw annotateThrown(error, attempts, { reason: 'max_attempts' });
         }
-        user = pickUser().user;
+        user = pickForRetry().user;
         callInit = makeInit(user);
         continue;
       }
@@ -603,13 +623,14 @@ export async function apply(ctx, config = {}) {
           error: text.slice(0, ERROR_BODY_MAX),
         });
         const retryable = resp.status === 429 || resp.status === 408 || resp.status >= 500;
+        if (retryable) advanceCursor();
         let reason;
         if (!retryable) {
           reason = 'non_retryable';
         } else if (attemptNo >= maxAttempts) {
           reason = 'max_attempts';
         } else {
-          const next = pickUser();
+          const next = pickForRetry();
           if (next.exhausted && resp.status === 429) {
             reason = 'all_skipped';
           } else {

@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/kado-safety',
+  id: 'dsh-kado-safety',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'kadoSafety';
     const SETTINGS_NS = 'kado-safety';
-    const BUNDLE_NAME = '@local/kado-safety';
+    const BUNDLE_NAME = 'dsh-kado-safety';
     const STATE_URL = '/kado-safety/users';
     const REFRESH_SECONDS = 5;
     const ACTIONS = {
@@ -44,6 +44,10 @@ window.__ModuleLoader__.load({
         countLabel: '虚拟用户数量',
         countHint: '池中轮询使用的安全标识数量；不足时自动随机补齐。',
         countInvalid: '请输入大于等于 1 的整数。',
+        rotateModeLabel: '轮询方式',
+        rotateModeHint: '轮询方式（默认）：仅当前用户请求失败（429/408/5xx/网络异常）时切换用户；每次请求：每次请求后切换用户。',
+        rotateModeFailure: '当前用户请求失败',
+        rotateModeRequest: '每次请求',
         maxAttemptsLabel: '最大尝试次数',
         maxAttemptsHint: '单次请求最多尝试次数（含首次）；0 表示自动管理，按虚拟用户数量 / 2 向上取整。',
         maxAttemptsInvalid: '请输入大于等于 0 的整数。',
@@ -128,6 +132,10 @@ window.__ModuleLoader__.load({
         countLabel: 'User pool size',
         countHint: 'Number of rotating safety identifiers; the pool is auto-filled when short.',
         countInvalid: 'Enter an integer greater than or equal to 1.',
+        rotateModeLabel: 'Rotation mode',
+        rotateModeHint: 'Rotation mode (default): switch users only when a request from the current user fails (429/408/5xx/network error). Every request: switch users after every request.',
+        rotateModeFailure: 'On failure',
+        rotateModeRequest: 'Every request',
         maxAttemptsLabel: 'Max attempts',
         maxAttemptsHint: 'Maximum attempts per request (including the first); 0 means auto (ceil(user pool size / 2)).',
         maxAttemptsInvalid: 'Enter an integer greater than or equal to 0.',
@@ -217,6 +225,17 @@ window.__ModuleLoader__.load({
         },
       };
     }
+
+    const rotateModeField = {
+      field: 'rotateMode',
+      format: value => (value === 'request' ? 'request' : 'failure'),
+      parse: (text) => {
+        const trimmed = text.trim();
+        if (trimmed === '') return { kind: 'clear' };
+        if (trimmed !== 'failure' && trimmed !== 'request') return undefined;
+        return { kind: 'set', value: trimmed };
+      },
+    };
 
     const hostsField = {
       field: 'hosts',
@@ -614,12 +633,44 @@ window.__ModuleLoader__.load({
       const defs = {
         hosts: { name: 'hosts', label: 'hostsLabel', hint: 'hostsHint', invalid: 'hostsInvalid' },
         count: { name: 'count', label: 'countLabel', hint: 'countHint', invalid: 'countInvalid', numeric: true },
+        rotateMode: { name: 'rotateMode', custom: true },
         maxAttempts: { name: 'maxAttempts', label: 'maxAttemptsLabel', hint: 'maxAttemptsHint', invalid: 'maxAttemptsInvalid', numeric: true },
         field: { name: 'field', label: 'fieldLabel', hint: 'fieldHint', invalid: 'invalidValue' },
         logFile: { name: 'logFile', label: 'logFileLabel', hint: 'logFileHint', invalid: 'invalidValue' },
       };
       const disabled = !state.writable || state.saving;
-      const renderField = def => h(SettingsValueField, {
+      const renderModeControl = () => h('div', { key: 'kado-safety-rotate-mode', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 0 10px' } },
+        h('div', { style: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary, #eee)' } }, t('rotateModeLabel')),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          ['failure', 'request'].map((mode) => {
+            const selected = state.rotateMode.text === mode;
+            return h('button', {
+              key: mode,
+              type: 'button',
+              disabled,
+              'aria-pressed': selected,
+              onClick: () => props.edit('rotateMode', mode),
+              style: {
+                padding: '6px 14px',
+                borderRadius: 6,
+                fontSize: 12,
+                fontFamily: 'inherit',
+                cursor: disabled ? 'default' : 'pointer',
+                border: selected
+                  ? '1px solid var(--dsw-alias-accent-primary, #2563eb)'
+                  : '1px solid var(--dsw-alias-border-l2, #333)',
+                background: selected
+                  ? 'var(--dsw-alias-accent-soft, rgba(37, 99, 235, 0.15))'
+                  : 'none',
+                color: 'var(--dsw-alias-label-primary, #eee)',
+                opacity: disabled ? 0.6 : 1,
+              },
+            }, t(mode === 'failure' ? 'rotateModeFailure' : 'rotateModeRequest'));
+          }),
+        ),
+        h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #888)' } }, t('rotateModeHint')),
+      );
+      const renderField = def => (def.custom ? renderModeControl() : h(SettingsValueField, {
         key: def.name,
         id: `plugin-config-kado-safety-${def.name}`,
         label: t(def.label),
@@ -632,7 +683,7 @@ window.__ModuleLoader__.load({
         ...state[def.name],
         onEdit: text => props.edit(def.name, text),
         onReset: () => props.resetField(def.name),
-      });
+      }));
       const renderSection = (titleKey, open, onToggle, fieldDefs, dividerTop) => h('div', {
         style: {
           display: 'flex',
@@ -682,7 +733,7 @@ window.__ModuleLoader__.load({
           : null,
       );
       const form = h(SettingsForm, { labels, state, onSave: props.save, onDiscard: props.discard },
-        renderSection('sectionBasic', basicOpen, () => setBasicOpen(open => !open), [defs.count], false),
+        renderSection('sectionBasic', basicOpen, () => setBasicOpen(open => !open), [defs.rotateMode, defs.count], false),
         renderSection('sectionAdvanced', advancedOpen, () => setAdvancedOpen(open => !open), [defs.hosts, defs.maxAttempts, defs.field, defs.logFile], true),
       );
       return h(React.Fragment, null, form, h(UserStatusSection, { t }));
@@ -695,6 +746,7 @@ window.__ModuleLoader__.load({
       const model = new SettingsFormModel(scope, [
         hostsField,
         intField('count', 1),
+        rotateModeField,
         intField('maxAttempts', 0),
         settingsTextField('field'),
         settingsTextField('logFile'),
@@ -703,6 +755,7 @@ window.__ModuleLoader__.load({
         ...model.shell(),
         hosts: model.field('hosts'),
         count: model.field('count'),
+        rotateMode: model.field('rotateMode'),
         maxAttempts: model.field('maxAttempts'),
         field: model.field('field'),
         logFile: model.field('logFile'),

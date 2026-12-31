@@ -1,6 +1,6 @@
 {
   "name": "dsh-kado-safety",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Injects a rotating safety_identifier into requests aimed at the kado endpoint, retries with the next user on 429/408/5xx or network errors, and logs per-attempt time and token usage.",
   "license": "MIT",
   "author": "leonjk (https://github.com/leoncjgjk)",
