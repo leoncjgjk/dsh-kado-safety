@@ -407,19 +407,23 @@ export async function apply(ctx, config = {}) {
     return { user: u, exhausted: true };
   };
 
-  /** failure 模式下把游标前移一位（request 模式选取时已前移，无需处理）。 */
-  const advanceCursor = () => {
-    if (currentRotateMode() !== 'failure') return;
+  /** failure 模式下把游标从失败用户处前移一位（request 模式选取时已前移，无需处理）。
+   * 游标已不在失败用户上（例如并发请求已切换）时不重复前移，避免跳过无关用户。 */
+  const advanceCursor = (user, rotateMode) => {
+    if (rotateMode !== 'failure') return;
     ensurePool();
-    const activeLen = pool.slice(0, currentCount()).length;
-    if (activeLen) cursor = (cursor + 1) % activeLen;
+    const active = pool.slice(0, currentCount());
+    if (!active.length) return;
+    const failedIdx = active.indexOf(user);
+    if (failedIdx < 0 || cursor !== failedIdx) return;
+    cursor = (failedIdx + 1) % active.length;
   };
 
   /** 首个用户：request 模式选取即前移；failure 模式停留当前游标。 */
-  const pickInitial = () => (currentRotateMode() === 'request' ? pickUser() : pickUser({ advance: false }));
+  const pickInitial = rotateMode => (rotateMode === 'request' ? pickUser() : pickUser({ advance: false }));
 
   /** 失败后的重试选取：failure 模式游标已由 advanceCursor 前移，选取不再前移。 */
-  const pickForRetry = () => (currentRotateMode() === 'request' ? pickUser() : pickUser({ advance: false }));
+  const pickForRetry = rotateMode => (rotateMode === 'request' ? pickUser() : pickUser({ advance: false }));
 
   /** 把结果记到用户名后面；429 立即落盘，其余结果由请求收尾统一落盘。lastStatus 只存 HTTP 数字，非 HTTP 结果记入 lastOutcome。 */
   const markUser = (user, status, { outcome = null, resetAt = 0 } = {}) => {
@@ -570,12 +574,13 @@ export async function apply(ctx, config = {}) {
     const model = baseObj?.model;
     const field = currentField();
     const maxAttempts = currentMaxAttempts();
+    const rotateMode = currentRotateMode();
     const makeInit = (user) => (baseObj
       ? { ...baseInit, body: JSON.stringify({ ...baseObj, [field]: user.name }) }
       : baseInit);
 
     const attempts = [];
-    let user = pickInitial().user;
+    let user = pickInitial(rotateMode).user;
     let callInit = makeInit(user);
     let attemptNo = 0;
 
@@ -595,12 +600,12 @@ export async function apply(ctx, config = {}) {
           saveState();
           throw annotateThrown(error, attempts, { reason: 'aborted' });
         }
-        advanceCursor();
+        advanceCursor(user, rotateMode);
         if (attemptNo >= maxAttempts) {
           saveState();
           throw annotateThrown(error, attempts, { reason: 'max_attempts' });
         }
-        user = pickForRetry().user;
+        user = pickForRetry(rotateMode).user;
         callInit = makeInit(user);
         continue;
       }
@@ -623,14 +628,14 @@ export async function apply(ctx, config = {}) {
           error: text.slice(0, ERROR_BODY_MAX),
         });
         const retryable = resp.status === 429 || resp.status === 408 || resp.status >= 500;
-        if (retryable) advanceCursor();
+        if (retryable) advanceCursor(user, rotateMode);
         let reason;
         if (!retryable) {
           reason = 'non_retryable';
         } else if (attemptNo >= maxAttempts) {
           reason = 'max_attempts';
         } else {
-          const next = pickForRetry();
+          const next = pickForRetry(rotateMode);
           if (next.exhausted && resp.status === 429) {
             reason = 'all_skipped';
           } else {
